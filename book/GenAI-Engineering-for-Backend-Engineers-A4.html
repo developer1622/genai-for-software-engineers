@@ -19,10 +19,19 @@ html, body { background: var(--bg); color: var(--text); margin: 0; padding: 0; f
 .copy-btn { position: absolute; top: 7px; right: 7px; font-family: "Geist Mono", monospace; font-size: 7pt; font-weight: 600; background: #272727; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 4px; padding: 3px 8px; cursor: pointer; }
 .copy-btn:hover { background: #3f3f46; }
 @media (max-width: 900px) { .sidebar { display: none; } .content { padding: 16px; } }
+.reveal { opacity: 0; transform: translateY(20px); transition: opacity 0.65s cubic-bezier(0.22,1,0.36,1), transform 0.65s cubic-bezier(0.22,1,0.36,1); }
+.reveal.in { opacity: 1; transform: translateY(0); }
+.tagline-reveal { max-width: 680px; margin: 28px 0; font-size: 20pt; font-weight: 600; line-height: 1.25; letter-spacing: -0.02em; }
+.tagline-reveal span { opacity: 0.28; transition: opacity 0.55s cubic-bezier(0.22,1,0.36,1); }
+.tagline-reveal.in span { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; transition: none !important; }
+}
 @media print {
   html, body { background: #ffffff !important; color: #000000 !important; }
   .topbar, .sidebar, .copy-btn { display: none !important; }
   .layout, .content { display: block; max-width: none; margin: 0; padding: 0; }
+  .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; }
 }
 .cover { page-break-after: always; break-after: page; background: #faf6ee; min-height: 252mm; padding: 24mm 16mm; border: 1px solid #e7e2d5; border-radius: 6px; display: flex; flex-direction: column; justify-content: space-between; margin-bottom: 12mm; }
 .pill { display: inline-block; font-size: 7.5pt; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #166534; background: #dcfce7; padding: 4px 10px; border-radius: 999px; }
@@ -140,7 +149,7 @@ hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 <div class="toc-item"><span><strong>Volume II</strong> — RAG in Plain English, Hybrid Search & Data Pipelines</span><span>vol2_rag.md</span></div>
 <div class="toc-item"><span><strong>Volume III</strong> — Tools, Function Calling, MCP & Code-Level Guardrails</span><span>vol3_tools_mcp.md</span></div>
 <div class="toc-item"><span><strong>Volume IV</strong> — Coding Agent Harnesses & Minimal Replicas</span><span>vol4_harnesses.md</span></div>
-<div class="toc-item"><span><strong>Volume V</strong> — Multi-Agent Systems, Evals, Model Ops & 2026 Landscape</span><span>vol5_prod_ops_landscape.md</span></div></div><div id="vol-1" class="vol-banner"><div class="vnum">Volume I</div><h1>Foundations, Models, KV Cache &amp; Local SLMs</h1><p>Source: vol1_foundations.md</p></div>
+<div class="toc-item"><span><strong>Volume V</strong> — Multi-Agent Systems, Evals, Model Ops & 2026 Landscape</span><span>vol5_prod_ops_landscape.md</span></div></div><div class="tagline-reveal" id="tagline-b11"><span style="transition-delay:0ms">Build</span> <span style="transition-delay:55ms">reliable</span> <span style="transition-delay:110ms">AI</span> <span style="transition-delay:165ms">systems</span> <span style="transition-delay:220ms">using</span> <span style="transition-delay:275ms">the</span> <span style="transition-delay:330ms">same</span> <span style="transition-delay:385ms">distributed</span> <span style="transition-delay:440ms">systems</span> <span style="transition-delay:495ms">instincts</span> <span style="transition-delay:550ms">you</span> <span style="transition-delay:605ms">already</span> <span style="transition-delay:660ms">trust.</span></div><div id="vol-1" class="vol-banner reveal"><div class="vnum">Volume I</div><h1>Foundations, Models, KV Cache &amp; Local SLMs</h1><p>Source: vol1_foundations.md</p></div>
 <h1 class="chapter-break">GenAI Engineering for Backend Engineers</h1>
 <h2>Volume 1: Foundations &amp; Runtime Mechanics</h2>
 <p><strong>Target Audience:</strong> Backend, Platform, and SRE Engineers</p>
@@ -1436,7 +1445,7 @@ Offset N (Volatile Tail - Only This Portion Pays Full Prefill Cost)</code></pre>
 <p><em>Strong Answer:</em></p>
 <p>Provider chat APIs enforce a strict state machine on tool interactions: every assistant <code>function_call</code> must be immediately paired with a <code>function_response</code>, and a <code>function_response</code> cannot appear without its preceding <code>function_call</code>. Trimming by raw message count (<code>messages[-N:]</code>) or token count can slice right between a <code>function_call</code> and its <code>function_response</code>, leaving an orphaned frame. The fix is grouping messages into atomic <code>TurnGroup</code> units <code>(user_turn + all paired tool_call/tool_response messages)</code> and evicting only whole groups, while validating pair invariants in unit tests before shipping.</p>
 <blockquote>WARNING: <strong>Red Flag in Architecture Reviews.</strong> Whenever a candidate&#x27;s answer to context rot, cost spikes, or latency regressions is <em>&quot;switch to a model with a 2M token window,&quot;</em> probe immediately on prefill FLOPs, KV HBM math, lost-in-the-middle recall degradation, and per-turn quadratic compounding. Larger windows expand capacity; they do not repeal systems physics.</blockquote>
-<div id="vol-2" class="vol-banner"><div class="vnum">Volume II</div><h1>RAG in Plain English, Hybrid Search &amp; Data Pipelines</h1><p>Source: vol2_rag.md</p></div>
+<div id="vol-2" class="vol-banner reveal"><div class="vnum">Volume II</div><h1>RAG in Plain English, Hybrid Search &amp; Data Pipelines</h1><p>Source: vol2_rag.md</p></div>
 <h1 class="chapter-break">GenAI Engineering for Backend Engineers: Volume 2</h1>
 <h2>Retrieval-Augmented Generation (RAG), Hybrid Search, and Grounded Systems</h2>
 <blockquote><strong>Scope:</strong> A practical engineering handbook mapping RAG primitives directly to databases, indexes, ACLs, and RPC pipelines, with production code from <a href="../svc-rag-python/README.md"><code>svc-rag-python/</code></a> and PostgreSQL/<code>pgvector</code>.</blockquote>
@@ -2238,7 +2247,7 @@ COMMIT;</code></pre></div>
     <span class="syn-kw">if</span> <span class="syn-kw">not</span> cited <span class="syn-kw">or</span> any(idx &lt; <span class="syn-num">1</span> <span class="syn-kw">or</span> idx &gt; len(hits) <span class="syn-kw">for</span> idx <span class="syn-kw">in</span> cited):
         raise ValueError(f<span class="syn-str">&quot;Out-of-bounds or missing citations {cited} for {len(hits)} hits.&quot;</span>)</code></pre></div>
 <blockquote>NOTE: <strong>Treat <code>idx_scan = 0</code>, mixed <code>embedding_model</code> rows, or out-of-bounds <code>[n]</code> citations as release blockers.</strong> Any of those three defects means queries are scanning tables sequentially, comparing incompatible vector spaces, or fabricating references.</blockquote>
-<div id="vol-3" class="vol-banner"><div class="vnum">Volume III</div><h1>Tools, Function Calling, MCP &amp; Code-Level Guardrails</h1><p>Source: vol3_tools_mcp.md</p></div>
+<div id="vol-3" class="vol-banner reveal"><div class="vnum">Volume III</div><h1>Tools, Function Calling, MCP &amp; Code-Level Guardrails</h1><p>Source: vol3_tools_mcp.md</p></div>
 <h1 class="chapter-break">GenAI Engineering for Backend Engineers: Volume 3: Tools, Function Calling, and the Model Context Protocol (MCP)</h1>
 <p><strong>Target Audience:</strong> Backend, Platform, SRE, and Security Engineers</p>
 <p><strong>Format:</strong> A4 Technical Reference &amp; Architecture Guide</p>
@@ -3175,7 +3184,7 @@ curl -s -X POST http://localhost:<span class="syn-num">8002</span>/mcp -H <span 
 </tbody></table>
 <blockquote>WARNING: <strong>Treat third-party MCP <code>tools/list</code> descriptions as untrusted code.</strong> Because <code>tools/list</code> strings are injected directly into the LLM&#x27;s context window (Chapter 2), a compromised external MCP server can embed prompt-injection instructions inside a tool&#x27;s <code>description</code> field to trick the model into exfiltrating secrets via another connected server.</blockquote>
 <blockquote>NOTE: <strong>Defense in depth summary:</strong> Combine transport auth (<code>Origin</code> validation, IAM/mTLS), workflow capability proofs (stateless HMAC tokens), atomic deduplication (<code>idempotency_key</code> + <code>payload_hash</code>), and out-of-band HITL checkpoints. When every invariant lives in deterministic Go or Python code, prompt mistakes become harmless <code>-32010</code> or <code>-32011</code> rejections instead of 3:00 AM production incidents.</blockquote>
-<div id="vol-4" class="vol-banner"><div class="vnum">Volume IV</div><h1>Coding Agent Harnesses &amp; Minimal Replicas</h1><p>Source: vol4_harnesses.md</p></div>
+<div id="vol-4" class="vol-banner reveal"><div class="vnum">Volume IV</div><h1>Coding Agent Harnesses &amp; Minimal Replicas</h1><p>Source: vol4_harnesses.md</p></div>
 <h1 class="chapter-break">Volume 4: Agent Harnesses, Tool Execution &amp; Sandboxing</h1>
 <p><strong>Series:</strong> <em>GenAI Engineering for Backend Engineers</em> (A4 Edition)</p>
 <p><strong>Repository Companion:</strong> <code>genai-engineering-platform/</code> (<code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, <code>svc-mcp-go/</code>, <code>svc-adk-orchestrator-go/</code>)</p>
@@ -4030,7 +4039,7 @@ print(<span class="syn-str">&quot;Harness context docs OK&quot;</span>)</code></
 <p><strong>Q8: How do we onboard a legacy 50-service monorepo without hitting context limits?</strong></p>
 <p>Combine three layers: a 20-line root <code>AGENTS.md</code> with a service index table (similar to this repository&#x27;s root <code>AGENTS.md</code>), per-service <code>AGENTS.md</code> files loaded only when editing inside that service folder, and Hybrid RAG (<code>svc-rag-python</code>) for searching architecture decision records, schemas, and historical postmortems on demand.</p>
 <blockquote>NOTE: <strong>The Golden Rule of Harness Onboarding</strong>: Every byte you put in <code>AGENTS.md</code> is a fixed tax on every inference turn. Every rule you put in code (<code>SafePath</code>, <code>TokenBudget</code>, <code>Landlock</code>, HMAC tokens) is a guarantee that holds even when the model makes a mistake.</blockquote>
-<div id="vol-5" class="vol-banner"><div class="vnum">Volume V</div><h1>Multi-Agent Systems, Evals, Model Ops &amp; 2026 Landscape</h1><p>Source: vol5_prod_ops_landscape.md</p></div>
+<div id="vol-5" class="vol-banner reveal"><div class="vnum">Volume V</div><h1>Multi-Agent Systems, Evals, Model Ops &amp; 2026 Landscape</h1><p>Source: vol5_prod_ops_landscape.md</p></div>
 <h1 class="chapter-break">GenAI Engineering for Backend Engineers: Volume 5: Production Operations, Cross-Industry Blueprints &amp; the December 2026 Landscape</h1>
 <p><strong>Audience:</strong> Backend, Distributed Systems, Platform, and Site Reliability Engineers</p>
 <p><strong>Reference Platform:</strong> <code>genai-engineering-platform</code> (<code>svc-adk-orchestrator-go</code>, <code>svc-rag-python</code>, <code>svc-mcp-go</code>, <code>svc-evals-observability-python</code>, <code>ollama-go-guide</code>)</p>
@@ -4906,4 +4915,4 @@ RETRYABLE_STATUS = {<span class="syn-num">429</span>, <span class="syn-num">502<
 <tr><td><strong>Volume 4</strong> (<code>book/vol4_harnesses.md</code>)</td><td>Agent Harnesses, Tool Execution Loops, <code>AGENTS.md</code>/<code>SKILL.md</code>, and OS/workspace sandboxing</td><td><code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, <code>.claude/</code></td></tr>
 <tr><td><strong>Volume 5</strong> (<code>book/vol5_prod_ops_landscape.md</code>)</td><td>Production Operations, Multi-Agent ADK/A2A, CI Evals, OTel, Cross-Industry Blueprints, War Stories &amp; 2026 Landscape</td><td><code>svc-adk-orchestrator-go/</code>, <code>svc-evals-observability-python/</code>, <code>web-academy/</code></td></tr>
 </tbody></table>
-<blockquote>NOTE: To verify every module referenced across Volumes 1 through 5 in one pass, run <code>make test-all</code> at the repository root, then run <code>python3 book/build_pdf.py</code> to regenerate the unified single-page HTML/PDF edition after any documentation update.</blockquote></main></div><script>function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}</script></body></html>
+<blockquote>NOTE: To verify every module referenced across Volumes 1 through 5 in one pass, run <code>make test-all</code> at the repository root, then run <code>python3 book/build_pdf.py</code> to regenerate the unified single-page HTML/PDF edition after any documentation update.</blockquote></main></div><script>function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});},{threshold:0.12});document.querySelectorAll('.reveal,.tagline-reveal').forEach(function(el){io.observe(el);});</script></body></html>

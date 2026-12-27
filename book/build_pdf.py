@@ -119,9 +119,16 @@ def md_to_html(md: str) -> str:
         nonlocal in_callout, callout_buf
         if in_callout:
             body = " ".join(inline_md(x) for x in callout_buf)
+            icons = {
+                "NOTE": '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+                "CAVEAT": '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>',
+                "WARNING": '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+                "DANGER": '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>',
+            }
+            icon = icons.get(callout_type, "")
             out.append(
                 f'<div class="callout callout-{callout_type.lower()}">'
-                f'<div class="callout-label">{callout_type}</div>'
+                f'<div class="callout-label" style="display:flex;align-items:center;gap:5px;">{icon}{callout_type}</div>'
                 f'<div class="callout-body">{body}</div></div>'
             )
             in_callout = False
@@ -248,10 +255,19 @@ html, body { background: var(--bg); color: var(--text); margin: 0; padding: 0; f
 .copy-btn { position: absolute; top: 7px; right: 7px; font-family: "Geist Mono", monospace; font-size: 7pt; font-weight: 600; background: #272727; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 4px; padding: 3px 8px; cursor: pointer; }
 .copy-btn:hover { background: #3f3f46; }
 @media (max-width: 900px) { .sidebar { display: none; } .content { padding: 16px; } }
+.reveal { opacity: 0; transform: translateY(20px); transition: opacity 0.65s cubic-bezier(0.22,1,0.36,1), transform 0.65s cubic-bezier(0.22,1,0.36,1); }
+.reveal.in { opacity: 1; transform: translateY(0); }
+.tagline-reveal { max-width: 680px; margin: 28px 0; font-size: 20pt; font-weight: 600; line-height: 1.25; letter-spacing: -0.02em; }
+.tagline-reveal span { opacity: 0.28; transition: opacity 0.55s cubic-bezier(0.22,1,0.36,1); }
+.tagline-reveal.in span { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; transition: none !important; }
+}
 @media print {
   html, body { background: #ffffff !important; color: #000000 !important; }
   .topbar, .sidebar, .copy-btn { display: none !important; }
   .layout, .content { display: block; max-width: none; margin: 0; padding: 0; }
+  .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; }
 }
 .cover { page-break-after: always; break-after: page; background: #faf6ee; min-height: 252mm; padding: 24mm 16mm; border: 1px solid #e7e2d5; border-radius: 6px; display: flex; flex-direction: column; justify-content: space-between; margin-bottom: 12mm; }
 .pill { display: inline-block; font-size: 7.5pt; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #166534; background: #dcfce7; padding: 4px 10px; border-radius: 999px; }
@@ -393,9 +409,15 @@ def main() -> None:
     for i, (vnum, vtitle, path) in enumerate(VOLUMES, start=1):
         md = path.read_text(encoding="utf-8")
         vol_sections.append(
-            f'<div id="vol-{i}" class="vol-banner"><div class="vnum">{vnum}</div><h1>{html.escape(vtitle)}</h1><p>Source: {html.escape(path.name)}</p></div>'
+            f'<div id="vol-{i}" class="vol-banner reveal"><div class="vnum">{vnum}</div><h1>{html.escape(vtitle)}</h1><p>Source: {html.escape(path.name)}</p></div>'
         )
         vol_sections.append(md_to_html(md))
+
+    tagline_words = "Build reliable AI systems using the same distributed systems instincts you already trust.".split()
+    tagline_html = '<div class="tagline-reveal" id="tagline-b11">' + " ".join(
+        f'<span style="transition-delay:{idx * 55}ms">{html.escape(w)}</span>'
+        for idx, w in enumerate(tagline_words)
+    ) + "</div>"
 
     full_html = (
         "<!doctype html><html class='dark'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -413,9 +435,14 @@ def main() -> None:
         f'<aside class="sidebar"><div class="slabel">Volumes</div>{sidebar_links}</aside>'
         '<main class="content">'
         + "\n".join(sections[:2])
+        + tagline_html
         + "\n".join(vol_sections)
         + '</main></div>'
-        "<script>function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}</script>"
+        "<script>"
+        "function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}"
+        "var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});},{threshold:0.12});"
+        "document.querySelectorAll('.reveal,.tagline-reveal').forEach(function(el){io.observe(el);});"
+        "</script>"
         + "</body></html>"
     )
     out_html = BOOK_DIR / "GenAI-Engineering-for-Backend-Engineers-A4.html"
