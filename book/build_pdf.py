@@ -271,28 +271,6 @@ html, body { background: var(--bg); color: var(--text); margin: 0; padding: 0; f
 @media (prefers-reduced-motion: reduce) {
   .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; transition: none !important; }
 }
-@media print {
-  :root, html, html.dark {
-    --bg: #ffffff !important;
-    --surface: #f8fafc !important;
-    --border: #d4d4d8 !important;
-    --text: #09090b !important;
-    --muted: #3f3f46 !important;
-  }
-  html, body, html.dark body { background: #ffffff !important; color: #09090b !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .topbar, .sidebar, .copy-btn { display: none !important; }
-  .layout, .content { display: block; max-width: none; margin: 0; padding: 0; }
-  .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; }
-  h1, h2, h3, h4, p, li, th, td, blockquote, .toc-item { color: #09090b !important; }
-  code, .formula-box code, .formula-inline { color: #09090b !important; background: #f4f4f5 !important; border-color: #d4d4d8 !important; }
-  .callout-body, .callout-label { color: #09090b !important; }
-  pre { background: #f8fafc !important; color: #09090b !important; border: 1px solid #cbd5e1 !important; }
-  pre code { background: none !important; color: #09090b !important; }
-  .syn-kw { color: #0033b3 !important; }
-  .syn-str { color: #067d17 !important; }
-  .syn-cmt { color: #6a737d !important; }
-  .syn-num { color: #1750eb !important; }
-}
 .cover { page-break-after: always; break-after: page; background: #faf6ee; min-height: 252mm; padding: 24mm 16mm; border: 1px solid #e7e2d5; border-radius: 6px; display: flex; flex-direction: column; justify-content: space-between; margin-bottom: 12mm; }
 .pill { display: inline-block; font-size: 7.5pt; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #166534; background: #dcfce7; padding: 4px 10px; border-radius: 999px; }
 .cover h1 { font-size: 28pt; line-height: 1.14; letter-spacing: -0.03em; margin: 14px 0; color: #09090b; border: none; padding: 0; }
@@ -333,6 +311,75 @@ blockquote { border-left: 3px solid #10b981; margin: 7px 0; padding: 4px 10px; c
 .formula-inline { font-family: "Geist Mono", "DejaVu Sans Mono", monospace; font-size: 8.1pt; background: var(--surface); border: 1px solid var(--border); padding: 1px 4px; border-radius: 3px; color: var(--text); }
 hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 .toc-item { display: flex; justify-content: space-between; border-bottom: 1px dotted var(--border); padding: 5px 0; font-size: 9.2pt; color: var(--text); }
+@media print {
+  :root, html, html.dark {
+    color-scheme: light !important;
+    --bg: #ffffff !important;
+    --surface: #f8fafc !important;
+    --border: #d4d4d8 !important;
+    --text: #09090b !important;
+    --muted: #3f3f46 !important;
+    --accent: #10b981 !important;
+  }
+  html, body, main, aside, .layout, .content,
+  html.dark, html.dark body, html.dark main, html.dark aside, html.dark .layout, html.dark .content {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #09090b !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .topbar, .sidebar, aside.sidebar, .copy-btn { display: none !important; }
+  .layout, .content, main.content { display: block !important; width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; }
+  .reveal, .reveal.in, .tagline-reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; transition: none !important; }
+  .cover, html.dark .cover {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #09090b !important;
+    border: 1px solid #d4d4d8 !important;
+  }
+  .cover h1, .cover .sub, .cover-box, .cover-box strong, .meta-grid, .meta-grid div, .meta-grid strong {
+    color: #09090b !important;
+  }
+  .cover-box { background: #f8fafc !important; border-color: #cbd5e1 !important; }
+  .pill { background: #dcfce7 !important; color: #166534 !important; border: 1px solid #86efac !important; }
+  .vol-banner, html.dark .vol-banner {
+    background: #f8fafc !important;
+    background-color: #f8fafc !important;
+    color: #09090b !important;
+    border: 1.5px solid #cbd5e1 !important;
+    border-left: 6px solid #10b981 !important;
+  }
+  .vol-banner .vnum { color: #047857 !important; }
+  .vol-banner h1, .vol-banner p { color: #09090b !important; }
+  h1, h2, h3, h4, p, li, th, td, blockquote, .toc-item, .tagline-reveal, .tagline-reveal span, strong, em, a {
+    color: #09090b !important;
+  }
+  h1 { border-bottom-color: #d4d4d8 !important; }
+  hr { border-top-color: #d4d4d8 !important; }
+  .toc-item { border-bottom-color: #d4d4d8 !important; }
+  table { background: #ffffff !important; color: #09090b !important; border-color: #cbd5e1 !important; }
+  th, td { border-color: #cbd5e1 !important; color: #09090b !important; }
+  th { background: #f1f5f9 !important; }
+  td { background: #ffffff !important; }
+  blockquote { background: #f8fafc !important; color: #18181b !important; border-left: 3px solid #10b981 !important; }
+  .callout-label, .callout-body { color: #09090b !important; }
+  .callout-note { background: #eff6ff !important; border-color: #3b82f6 !important; color: #09090b !important; }
+  .callout-caveat { background: #fffbeb !important; border-color: #d97706 !important; color: #09090b !important; }
+  .callout-warning { background: #fff7ed !important; border-color: #ea580c !important; color: #09090b !important; }
+  .callout-danger { background: #fef2f2 !important; border-color: #dc2626 !important; color: #09090b !important; }
+  .formula-box { background: #f8fafc !important; border-color: #cbd5e1 !important; color: #09090b !important; }
+  code, .formula-inline { color: #09090b !important; background: #f4f4f5 !important; border-color: #d4d4d8 !important; }
+  .formula-box code { color: #09090b !important; background: transparent !important; border: none !important; }
+  pre, html.dark pre { background: #f8fafc !important; background-color: #f8fafc !important; color: #09090b !important; border: 1px solid #cbd5e1 !important; }
+  pre code, html.dark pre code { background: transparent !important; border: none !important; color: #09090b !important; }
+  .syn-kw { color: #0033b3 !important; }
+  .syn-str { color: #067d17 !important; }
+  .syn-cmt { color: #52525b !important; }
+  .syn-num { color: #1750eb !important; }
+  svg rect { fill: #f8fafc !important; }
+  svg text, svg tspan { fill: #09090b !important; color: #09090b !important; }
+}
 """
 
 
@@ -481,11 +528,11 @@ def main() -> None:
         + '</main></div>'
         "<script>"
         "var wasDarkBeforePrint=false;"
-        "function forceLightForPrint(){wasDarkBeforePrint=document.documentElement.classList.contains('dark');if(wasDarkBeforePrint){document.documentElement.classList.remove('dark');}}"
+        "function forceLightForPrint(){if(document.documentElement.classList.contains('dark')){wasDarkBeforePrint=true;document.documentElement.classList.remove('dark');}}"
         "function restoreThemeAfterPrint(){if(wasDarkBeforePrint){document.documentElement.classList.add('dark');wasDarkBeforePrint=false;}}"
         "window.addEventListener('beforeprint',forceLightForPrint);"
         "window.addEventListener('afterprint',restoreThemeAfterPrint);"
-        "function exportPdf(){forceLightForPrint();setTimeout(function(){window.print();},80);}"
+        "function exportPdf(){forceLightForPrint();void document.documentElement.offsetHeight;window.print();}"
         "function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}"
         "var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});},{threshold:0.12});"
         "document.querySelectorAll('.reveal,.tagline-reveal').forEach(function(el){io.observe(el);});"

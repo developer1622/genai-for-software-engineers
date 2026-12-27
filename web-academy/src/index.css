@@ -62,3 +62,106 @@
   color: #18181b !important;
   border-color: #d4d4d8 !important;
 }
+
+/* Force high-contrast light mode and clean layout during browser print (Ctrl+P / window.print) */
+@media print {
+  @page {
+    margin: 12mm;
+  }
+
+  html,
+  html.dark,
+  body,
+  .dark body {
+    background: #ffffff !important;
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  header,
+  aside {
+    display: none !important;
+  }
+
+  header + div {
+    display: block !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    background-color: transparent !important;
+    color: #000000 !important;
+    border-color: #d4d4d8 !important;
+  }
+
+  html,
+  html.dark,
+  body,
+  .dark body,
+  #root,
+  #root > div {
+    background-color: #ffffff !important;
+  }
+
+  .hero-heading,
+  .dark .hero-heading {
+    background: none !important;
+    -webkit-background-clip: initial !important;
+    background-clip: initial !important;
+    -webkit-text-fill-color: #000000 !important;
+    color: #000000 !important;
+  }
+
+  .theme-card,
+  .dark .theme-card {
+    background-color: #f8fafc !important;
+    border: 1px solid #d4d4d8 !important;
+    color: #000000 !important;
+  }
+
+  .theme-muted,
+  .dark .theme-muted {
+    color: #27272a !important;
+  }
+
+  pre,
+  .dark pre {
+    background-color: #f4f4f5 !important;
+    color: #18181b !important;
+    border: 1px solid #d4d4d8 !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    break-inside: avoid;
+  }
+
+  pre code,
+  .dark pre code,
+  code {
+    background-color: transparent !important;
+    color: #18181b !important;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    break-after: avoid;
+  }
+
+  tr,
+  svg {
+    break-inside: avoid;
+  }
+}
