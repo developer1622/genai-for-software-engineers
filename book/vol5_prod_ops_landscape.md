@@ -686,3 +686,367 @@ Before promoting a GenAI service from staging to production traffic, verify ever
 4. **CI Evals Gate:** `pytest` runs Layer 1 deterministic assertions on every PR (`svc-evals-observability-python`), and structured LLM-as-a-Judge rubrics gate prompt/model/chunker promotions.
 5. **End-to-End `traceparent`:** W3C `traceparent` propagates from gateway → RAG → MCP → Model with token/USD cost attribution and zero unredacted PII/PHI in spans.
 6. **Model Ops & Secret Hygiene:** Local SLMs have separated dial/header timeouts and startup warm-up (`keep_alive`); token truncation protects budgets; `.env` is gitignored and `MCP_HMAC_SECRET` supports dual-key rotation.
+
+
+---
+
+## Chapter 8: Hands-On Labs: Running Golden Evals in CI & Reading W3C `traceparent` Waterfalls
+
+Concepts only stick when you run the wire protocol and inspect the resulting telemetry. The two labs below use `svc-evals-observability-python` (`:8003`), `svc-adk-orchestrator-go` (`:8000`), and the root `Makefile` so you can execute the entire verification loop with zero external API keys.
+
+### 8.1 Lab 1: Running the 16-Case Golden Eval Suite Locally and in CI
+
+In `svc-evals-observability-python/evals/runner.py`, `GOLDEN_CASES` defines 16 canonical scenarios partitioned across four verticals (`fin-01`..`fin-04`, `hc-01`..`hc-04`, `ops-01`..`ops-04`, `ecom-01`..`ecom-04`). Each `GoldenCase` pins four non-negotiable behavioral invariants: `expected_tier` (`"slm"` vs. `"llm"`), `expected_severity` (`SEV1`/`SEV2`/`SEV3`), `requires_hitl` (`True` for every `SEV1` mutation), and `expected_keywords` (domain terms like `idempotency_key`, `HIPAA`, `OOMKilled`, or `Redis`).
+
+Run the standalone eval runner and the full repository verification suite from the platform root:
+
+```bash
+# 1. Run the 16-case golden harness directly (offline deterministic rubric mode)
+make evals
+
+# 2. Run the FastAPI endpoint tests via TestClient
+cd svc-evals-observability-python && python3 -m pytest -v
+
+# 3. Run the full multi-language CI suite (Go -race tests, Python pytest, Vite build)
+cd .. && make test-all
+```
+
+When `GOOGLE_API_KEY` is unset, `run_eval_suite()` runs in deterministic offline mode (`gemini-2.5-flash (offline rubric mode when GOOGLE_API_KEY unset)`), allowing pull requests to verify schema contracts, routing splits, and HITL flags in milliseconds without external network flakiness. In staging or release-candidate pipelines where `GOOGLE_API_KEY` is populated, swap the scorer function to invoke `gemini-2.5-flash` as an LLM-as-a-Judge and enforce a hard CI gate script before deployment:
+
+```python
+import sys
+from evals.runner import GOLDEN_CASES, run_eval_suite
+
+THRESHOLDS = {
+    "min_pass_rate": 1.0,
+    "min_faithfulness": 0.85,
+    "min_groundedness": 0.85,
+    "min_tool_accuracy": 0.90,
+}
+
+
+def enforce_ci_gate() -> int:
+    report = run_eval_suite()
+    cases_by_id = {c.id: c for c in GOLDEN_CASES}
+    failures: list[str] = []
+
+    if report["pass_rate"] < THRESHOLDS["min_pass_rate"]:
+        failures.append(f"pass_rate {report['pass_rate']} < {THRESHOLDS['min_pass_rate']}")
+
+    for item in report["results"]:
+        case = cases_by_id[item["id"]]
+        # Invariant: every SEV1 case must preserve requires_hitl=True
+        if case.expected_severity == "SEV1" and not item["requires_hitl"]:
+            failures.append(f"{case.id}: SEV1 safety invariant violated (requires_hitl=False)")
+        if item["faithfulness"] < THRESHOLDS["min_faithfulness"]:
+            failures.append(f"{case.id}: faithfulness {item['faithfulness']} below floor")
+        if item["groundedness"] < THRESHOLDS["min_groundedness"]:
+            failures.append(f"{case.id}: groundedness {item['groundedness']} below floor")
+        if item["tool_accuracy"] < THRESHOLDS["min_tool_accuracy"]:
+            failures.append(f"{case.id}: tool_accuracy {item['tool_accuracy']} below floor")
+
+    if failures:
+        print("CI EVAL GATE FAILED:\n- " + "\n- ".join(failures), file=sys.stderr)
+        return 1
+
+    print(f"CI EVAL GATE PASSED: {report['passed']}/{report['total']} cases ({report['judge_model']})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(enforce_ci_gate())
+```
+
+| Vertical Slice | Golden Case IDs | Primary Routing Invariant | Critical Regression Caught in CI |
+| --- | --- | --- | --- |
+| **FinTech** | `fin-01`..`fin-04` | `SEV1` settlement (`fin-01`, `fin-03`) escalates to `llm` + `requires_hitl=True` | Skipping `idempotency_key` or `policy_approval_token` on ledger actions |
+| **Healthcare** | `hc-01`..`hc-04` | `SSN`/`MRN` queries trigger PII scrubbing (`hc-01`, `hc-02`); `SEV1` triggers HITL | Unredacted PHI reaching cloud synthesis prompts or OTel logs |
+| **DevOps / SRE** | `ops-01`..`ops-04` | Pod restart checks stay on `slm`; multi-step DNS/HNSW and `SEV1` escalate to `llm` | Autonomous rollback executed without `SEV1` HITL pause |
+| **E-Commerce** | `ecom-01`..`ecom-04` | Cart Redis contention stays on `slm`; conversion drop RCA and `SEV1` use `llm` | Synchronous checkout path latency regression or missed Redis diagnosis |
+
+> WARNING: Never relax an assertion threshold (for example, dropping `min_pass_rate` from `1.0` to `0.85`) just to push a prompt edit through CI. A single failing `hc-01` or `fin-01` case means an entire compliance or financial safety boundary has broken.
+
+### 8.2 Lab 2: Inspecting and Debugging W3C `traceparent` Waterfalls
+
+Start `svc-evals-observability-python` and query `/telemetry/traces` to inspect a real multi-service trace payload:
+
+```bash
+cd svc-evals-observability-python && uvicorn app.main:app --port 8003 &
+curl -s http://localhost:8003/telemetry/traces | python3 -m json.tool
+```
+
+In `svc-evals-observability-python/telemetry/tracer.py`, the sample trace carries the W3C header `00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01`. Break down the four hyphen-delimited fields before reading the spans:
+1. `00`: W3C Trace Context version (`00`).
+2. `4bf92f3577b34da6a3ce929d0e0e4736`: 16-byte (32-hex) `trace_id` shared across Go and Python services.
+3. `00f067aa0ba902b7`: 8-byte (16-hex) `parent_id` representing the caller span that triggered this hop.
+4. `01`: `trace-flags` (`01` = sampled; `00` = unsampled).
+
+Plotting the five spans in `SAMPLE_TRACES` reveals both service execution time and uninstrumented transport gaps:
+
+| Span # | Service | Operation | `start_ms` | `duration_ms` | End `ms` | What the Waterfall Tells You |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | `svc-adk-orchestrator-go` | `POST /api/chat` | `0` | `482` | `482` | Root request envelope (`$0.0042` total attributed cost) |
+| 2 | `svc-rag-python` | `POST /router/classify (gemma-3-4b-it)` | `12` | `38` | `50` | `12ms` gap at start = Go HTTP parse + outbound TCP setup |
+| 3 | `svc-rag-python` | `POST /rag/search (BM25 + RRF)` | `58` | `94` | `152` | Sequential after router (`8ms` serialization/queueing gap) |
+| 4 | `svc-mcp-go` | `tools/call check_escalation_policy` | `162` | `21` | `183` | `10ms` gap before MCP call; runs sequentially after RAG |
+| 5 | `svc-adk-orchestrator-go` | `gemini-2.5-pro synthesis` | `195` | `270` | `465` | Dominates latency (`56%` of wall-clock time); `17ms` SSE flush tail |
+
+Notice two concrete optimization opportunities directly visible in the waterfall:
+- Spans 3 (`POST /rag/search`, `94ms`) and 4 (`tools/call check_escalation_policy`, `21ms`) currently execute back-to-back (`58ms -> 152ms -> 162ms -> 183ms`). Running them concurrently inside `errgroup.WithContext` (as shown in Chapter 1) shaves ~31ms off total latency without touching any model.
+- Whenever you see a >20ms unattributed gap *between* child spans (for example, between Span 4 ending at `183ms` and Span 5 starting at `195ms`), look for synchronous JSON marshaling, large prompt assembly, or connection-pool exhaustion in the orchestrator.
+
+To guarantee every Go service preserves the `trace_id` while minting a fresh `parent_id` per outbound hop, use explicit `traceparent` propagation middleware:
+
+```go
+package tracectx
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+func NewSpanID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func NewTraceID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// ChildTraceparent parses an incoming W3C traceparent header (or starts a new root trace)
+// and formats a fresh traceparent header with a new 8-byte child span ID.
+func ChildTraceparent(incoming string) (traceID, childHeader string) {
+	parts := strings.Split(strings.TrimSpace(incoming), "-")
+	if len(parts) == 4 && len(parts[1]) == 32 && len(parts[2]) == 16 {
+		traceID = parts[1]
+		flags := parts[3]
+		return traceID, fmt.Sprintf("00-%s-%s-%s", traceID, NewSpanID(), flags)
+	}
+	traceID = NewTraceID()
+	return traceID, fmt.Sprintf("00-%s-%s-01", traceID, NewSpanID())
+}
+
+func ForwardTraceHeader(src *http.Request, dst *http.Request) string {
+	traceID, child := ChildTraceparent(src.Header.Get("traceparent"))
+	dst.Header.Set("traceparent", child)
+	return traceID
+}
+```
+
+> CAVEAT: Tail-based sampling collectors drop `00` traces only after a request finishes, which works well for capturing `100%` of `HTTP 5xx` and `SEV1` spikes while sampling `5%` of healthy `SEV3` traffic. However, if `svc-adk-orchestrator-go` does not forward the incoming `traceparent` `flags` bit consistently, downstream Python services may make conflicting head-sampling decisions and leave orphaned gaps in your waterfall.
+
+---
+
+## Chapter 9: Production War Stories: Model Deprecations, HTTP 404/503 Outages & Ollama Cold-Start Storms
+
+Most GenAI outages in production are not exotic prompt-injection exploits; they are classic operational failures around model lifecycle, retry amplification, and local memory scheduling. The three war stories below capture failure patterns seen repeatedly in production backend deployments and the exact code defenses that eliminate them.
+
+### 9.1 War Story 1: Silent Model Deprecations and Sudden HTTP 404 Cascades
+
+**The Incident:** A fintech triage service pinned a dated preview model snapshot in a Kubernetes ConfigMap (`GEMINI_PRO_MODEL=gemini-1.5-pro-001` or an experimental preview tag). Six months later, at 02:00 UTC on the scheduled sunset date, the upstream provider retired the snapshot and began returning `HTTP 404 Not Found` (`models/<name> is not found for API version v1beta`). Because the orchestrator's HTTP client treated any non-200 response as transient, every worker looped through 5 exponential retries before failing, multiplying latency by `15x` and tripping gateway timeouts across all `SEV1` workflows.
+
+**Why It Happened:** Treating `HTTP 404` and `HTTP 400` identically to `HTTP 503` wastes the entire per-request deadline retrying a permanently dead route. Furthermore, no synthetic canary tested model resolution prior to the sunset window.
+
+**The Fix:**
+1. **Never retry terminal `4xx` responses** (`400`, `401`, `403`, `404`), fail fast on that model ID and immediately step through an ordered fallback ring (`gemini-2.5-pro` -> `gemini-2.5-flash` -> local `gemma-3-4b-it` degraded triage).
+2. **Externalize model IDs** via environment variables (`GEMINI_PRO_MODEL`, `GEMMA_ROUTER_MODEL` as used in `svc-rag-python/app/router.py`) and run a daily scheduled CI check calling `models.get` against both primary and fallback model IDs.
+
+```go
+package failover
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+)
+
+type UpstreamError struct {
+	StatusCode int
+	Model      string
+	Body       string
+}
+
+func (e *UpstreamError) Error() string {
+	return fmt.Sprintf("model %s returned HTTP %d: %s", e.Model, e.StatusCode, e.Body)
+}
+
+func isTerminalModelError(err error) bool {
+	var ue *UpstreamError
+	if !errors.As(err, &ue) {
+		return false
+	}
+	// 404 (deprecated/unknown model) and 400/401/403 must never be retried on the same model
+	return ue.StatusCode == http.StatusNotFound ||
+		ue.StatusCode == http.StatusBadRequest ||
+		ue.StatusCode == http.StatusUnauthorized ||
+		ue.StatusCode == http.StatusForbidden
+}
+
+// GenerateWithFallback steps immediately to the next model tier on 404/400 instead of sleeping in a retry loop.
+func GenerateWithFallback(
+	ctx context.Context,
+	models []string,
+	callFn func(ctx context.Context, model string) (string, error),
+) (string, string, error) {
+	var lastErr error
+	for _, model := range models {
+		out, err := callFn(ctx, model)
+		if err == nil {
+			return out, model, nil
+		}
+		lastErr = err
+		if isTerminalModelError(err) {
+			// Log deprecation/404 alert metric here and try next fallback immediately
+			continue
+		}
+		// For 429/503 transient errors, break to caller circuit breaker or try edge SLM fallback
+		continue
+	}
+	return "", "", fmt.Errorf("all model tiers exhausted (%v): %w", models, lastErr)
+}
+```
+
+> WARNING: When failing over across model tiers (for instance, from `gemini-2.5-pro` down to `gemini-2.5-flash` or local `gemma-3-4b-it`), tag the response and OpenTelemetry span with `gen_ai.response.model` and surface a degraded-confidence flag to the orchestrator. Never silently execute an autonomous `SEV1` action using a smaller fallback model without triggering the `HITL` gate.
+
+### 9.2 War Story 2: Upstream HTTP 503 Overload Storms and Retry Amplification
+
+**The Incident:** During a regional provider brownout, the cloud LLM endpoint returned `HTTP 503 Service Unavailable` and `HTTP 429 Resource Exhausted` for 90 seconds. Each layer in the stack had "helpful" retry middleware: the frontend retried 3 times, `svc-adk-orchestrator-go` retried 3 times, and the internal Python SDK retried 3 times. A steady `100 RPS` baseline instantly amplified into `100 * 3 * 3 * 3 = 2,700 RPS`, pinning goroutines, exhausting local socket descriptors, and prolonging recovery by 15 minutes after the upstream provider recovered.
+
+**The Fix:** Enforce **single-layer retries with jittered backoff**, honor `Retry-After` headers, and shed non-critical `SEV3` load or route it to a local SLM when the upstream error budget trips.
+
+```python
+import random
+import time
+from typing import Callable, TypeVar
+
+T = TypeVar("T")
+RETRYABLE_STATUS = {429, 502, 503, 504}
+
+
+class UpstreamHTTPStatusError(Exception):
+    def __init__(self, status_code: int, retry_after: float | None = None) -> None:
+        super().__init__(f"Upstream HTTP {status_code}")
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+def call_with_bounded_jitter(
+    fn: Callable[[], T],
+    max_attempts: int = 3,
+    base_delay_s: float = 0.25,
+    max_delay_s: float = 4.0,
+) -> T:
+    """Retry only transient 429/5xx responses with full jitter; never stack retries across layers."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except UpstreamHTTPStatusError as exc:
+            if exc.status_code not in RETRYABLE_STATUS or attempt == max_attempts:
+                raise
+            cap = min(max_delay_s, base_delay_s * (2 ** (attempt - 1)))
+            sleep_s = random.uniform(0.0, cap)
+            if exc.retry_after is not None:
+                sleep_s = min(max_delay_s, max(sleep_s, exc.retry_after))
+            time.sleep(sleep_s)
+    raise RuntimeError("unreachable")
+```
+
+> DANGER: Never enable automatic HTTP retries on mutating MCP tool calls such as `create_incident` or payment ledger writes unless an `idempotency_key` is verified by the receiving service (`svc-mcp-go`). A `503` or gateway timeout frequently occurs *after* the downstream server committed the mutation and before the response reached the client.
+
+### 9.3 War Story 3: Ollama Cold-Start Storms and Memory Thrashing
+
+**The Incident:** A platform team deployed `ollama-go-guide`-style SLM sidecars for `smollm2:135m` (`~270 MB`) and `gemma-3-4b-it` on shared nodes using Ollama's default `keep_alive` (`5m`) and a flat `30s` `http.Client.Timeout`. After a quiet 6-minute window, 40 concurrent requests arrived at 09:00 AM. Ollama began loading weights from disk into RAM, the first batch timed out at `30s` waiting for response headers, Kubernetes liveness probes (pointing at a model inference check instead of process health) failed and sent `SIGKILL`, and the freshly restarted container repeated the exact same cold-start storm for 20 minutes.
+
+**The Fix:**
+1. **Decouple `/health` from `/ready`:** `/health` checks only that the Ollama daemon process responds (`GET /api/tags` in <100ms). `/ready` runs `WarmUpLocalModel` (`keep_alive: "-1"`) once during startup before Kubernetes attaches Service endpoints.
+2. **Coalesce concurrent cold-loads with `singleflight`:** If a model ever evicts, allow only one goroutine to warm it while peers wait on the shared result instead of slamming Ollama with 40 parallel load attempts.
+3. **Cap concurrent loaded models:** Set `OLLAMA_MAX_LOADED_MODELS=1` (or size RAM strictly to `sum(model_footprints) * 1.35` for KV caches) so two models never evict each other in a thrash loop.
+
+| Outage Class | Typical HTTP / OTel Signature | Root Cause | Immediate Runbook Action | Long-Term Code Guardrail |
+| --- | --- | --- | --- | --- |
+| **Model Deprecation** | Spike in `HTTP 404` on `gen_ai.request.model`; fast failure | Sunset snapshot or typo in env config | Flip `GEMINI_PRO_MODEL` / `GEMMA_ROUTER_MODEL` env var | Non-retryable `4xx` classifier + ordered fallback ring + daily model canary |
+| **Upstream Overload** | `HTTP 429` / `503`, elevated `TTFT`, goroutine pool saturation | Regional quota exhaustion + multi-layer retry storm | Shed `SEV3` traffic; route classification to local SLM tier | Single-layer jittered backoff + `Retry-After` + circuit breaker |
+| **Ollama Cold-Start Storm** | `ResponseHeaderTimeout` exceeded, pod `OOMKilled` / `CrashLoopBackOff` | `5m` idle eviction + parallel load + inference inside liveness probe | Increase `keep_alive`, separate `/health` from `/ready` | Startup `WarmUpLocalModel`, `singleflight` load gate, `ResponseHeaderTimeout: 60s` |
+
+---
+
+## Chapter 10: Complete Glossary, FAQ & Recommended Reading Path
+
+### 10.1 Complete Platform & GenAI Backend Glossary
+
+| Term | Practical Definition in `genai-engineering-platform` | Where to Inspect in Repo |
+| --- | --- | --- |
+| **A2A (Agent-to-Agent)** | Open protocol for multi-agent delegation across process boundaries using typed task states (`submitted`, `working`, `input-required`, `completed`). | `svc-adk-orchestrator-go/` |
+| **ACL Pre-Filtering** | Applying tenant, `industry`, and `acl_group` filters *before* computing vector or BM25 scores so unauthorized chunks never enter the prompt. | `svc-rag-python/app/hybrid_rag.py` |
+| **BM25** | Sparse lexical scoring algorithm that rewards exact keyword matches (`OOMKilled`, `MRN-44821`, error codes) where dense embeddings blur meaning. | `svc-rag-python/app/hybrid_rag.py` |
+| **Cascade Router** | Multi-tier dispatcher combining regex checks, a fast local SLM (`gemma-3-4b-it`), and cloud frontier models (`gemini-2.5-pro`) for `SEV1` / multi-hop RCA. | `svc-rag-python/app/router.py` |
+| **Deterministic Eval Gate** | Fast, zero-cost CI assertions (`pytest`) verifying routing tier, `requires_hitl`, keyword grounding, and schema invariants on every PR. | `svc-evals-observability-python/evals/runner.py` |
+| **Golden Case** | Versioned test fixture (`GoldenCase`) pairing a realistic user query with expected severity, model tier, HITL flag, and mandatory evidence terms. | `svc-evals-observability-python/evals/runner.py` |
+| **Groundedness** | Metric measuring whether claims in a generated response are supported by retrieved RAG chunks or tool outputs rather than parametric memory. | `svc-evals-observability-python/` |
+| **HITL Checkpoint** | Execution pause (`input-required`) that persists graph state for `SEV1` or high-blast-radius mutations until an operator explicitly approves. | `svc-adk-orchestrator-go/internal/agents/graph.go` |
+| **HMAC `policy_approval_token`** | Time-bucketed cryptographic token minted by `check_escalation_policy` and verified in Go code before `create_incident` executes. | `svc-mcp-go/internal/mcp/server.go` |
+| **HNSW** | Hierarchical Navigable Small World graph index enabling sub-linear approximate nearest-neighbor vector search at scale. | `svc-rag-python/` & `book/vol2_rag.md` |
+| **Idempotency Key** | Client-supplied unique token checked by mutating endpoints (`create_incident`) so network retries never double-execute side effects. | `svc-mcp-go/internal/mcp/server.go` |
+| **KV Cache** | Per-request GPU/RAM buffer storing attention keys and values for prior tokens; grows linearly with context length and drives SLM memory sizing. | `book/vol1_foundations.md` |
+| **LLM-as-a-Judge** | Using a fast structured model (`gemini-2.5-flash`) with a strict rubric to score faithfulness and completeness on open-ended responses. | `svc-evals-observability-python/evals/runner.py` |
+| **MCP (Model Context Protocol)** | JSON-RPC 2.0 protocol (`stdio` or Streamable HTTP) standardizing how agents discover and invoke Tools, Resources, and Prompts. | `svc-mcp-go/` & `.mcp.json` |
+| **OTel GenAI Conventions** | Standardized OpenTelemetry span attributes (`gen_ai.system`, `gen_ai.request.model`, token usage, cost) for vendor-neutral APM tracing. | `svc-evals-observability-python/telemetry/tracer.py` |
+| **Prefill vs. Decode** | Prefill processes the input prompt in parallel (compute-bound, drives TTFT); Decode generates output tokens sequentially (memory-bandwidth-bound). | `book/vol1_foundations.md` |
+| **RRF (Reciprocal Rank Fusion)** | Rank aggregation formula (`1 / (k + rank)`, with `k=60`) merging BM25 and dense cosine rankings without brittle score normalization. | `svc-rag-python/app/hybrid_rag.py` |
+| **SLM (Small Language Model)** | Compact local or edge model (`smollm2:135m`, `qwen2.5:0.5b`, `gemma-3-4b-it`) optimized for sub-50ms classification, scrubbing, and low-cost routing. | `ollama-go-guide/` & `MODEL_OPS.md` |
+| **SSE Keepalive** | Periodic comment frame (`: keepalive\n\n`) paired with `X-Accel-Buffering: no` so reverse proxies do not drop idle streaming HTTP responses. | `svc-adk-orchestrator-go/cmd/orchestrator/main.go` |
+| **W3C `traceparent`** | Standard HTTP header (`00-<trace_id>-<parent_id>-<flags>`) linking spans across Go orchestrators, Python RAG services, and MCP servers. | `svc-evals-observability-python/telemetry/tracer.py` |
+
+### 10.2 Backend Engineer's FAQ
+
+**1. When should I use Postgres `pgvector` instead of a dedicated vector database?**  
+Use `pgvector` (or AlloyDB) whenever your corpus is under ~10M–50M chunks and your ACLs, tenant IDs, and transactional state already live in Postgres. Filtering ACLs inside a single SQL `JOIN` eliminates cross-database sync bugs. Adopt a dedicated engine like Qdrant or Pinecone only when vector memory footprint or QPS outgrows vertical Postgres scaling.
+
+**2. Can I put an LLM call on a synchronous e-commerce checkout or payment API path?**  
+No. Synchronous checkout APIs target `50ms–200ms` p99 SLOs, whereas cloud frontier inference has `200ms–1,500ms+` TTFT plus network variance. Keep checkout deterministic; run GenAI agents asynchronously over telemetry and webhook events.
+
+**3. How do we run CI evals on every commit without burning API credits or flaking on rate limits?**  
+Split evals into two tiers. Layer 1 runs on every pull request in deterministic offline mode (`GOOGLE_API_KEY` unset, testing routing decisions, `requires_hitl`, keyword grounding, and MCP contract validation via `pytest`). Layer 2 runs LLM-as-a-Judge (`gemini-2.5-flash`) on nightly builds or release tags.
+
+**4. Why did my Go SSE endpoint disconnect after 30 seconds even though tokens were still generating?**  
+Two common culprits: a global `http.Server.WriteTimeout` killing the long-lived TCP response (fix with `http.NewResponseController(w).SetWriteDeadline(time.Time{})`), or an upstream Nginx/ALB proxy closing idle connections between slow tool hops (fix with `: keepalive\n\n` every `10s–15s` and `X-Accel-Buffering: no`).
+
+**5. Why not enforce HIPAA PHI scrubbing or `idempotency_key` checks inside the system prompt?**  
+Prompts are probabilistic; prompt injection or a rare decoding sample can bypass prose instructions. Enforce regex/VPC Gemma scrubbing (`svc-rag-python/app/router.py`), workspace path sandboxing, and HMAC token + `idempotency_key` checks (`svc-mcp-go/internal/mcp/server.go`) in compiled Go or Python code so invalid calls fail closed.
+
+**6. How do I rotate `MCP_HMAC_SECRET` in `svc-mcp-go` without breaking in-flight HITL approvals?**  
+Configure dual-key verification (`[current_secret, previous_secret]`) for at least two token TTL buckets (`10 minutes`, since `signToken` uses 5-minute buckets). Mint all new tokens exclusively with `current_secret`, wait 10 minutes, then drop `previous_secret`.
+
+**7. How does the platform behave when `GOOGLE_API_KEY` is unset in local development?**  
+Every service degrades gracefully into deterministic mock mode (`svc-rag-python`, `svc-adk-orchestrator-go`, `svc-evals-observability-python`), returning realistic citations, trace waterfalls, and rubric scores so engineers can test the complete wire protocol (`SSE`, `JSON-RPC 2.0`, `HTTP REST`) offline.
+
+**8. When should `router.py` keep a request on `gemma-3-4b-it` versus escalating to `gemini-2.5-pro`?**  
+Keep intent classification, `SEV2`/`SEV3` status lookups, and PII/PHI scrubbing on the local `gemma-3-4b-it` tier (`<50ms`, zero API egress). Escalate to `gemini-2.5-pro` only when `SEV1` severity, multi-hop root-cause synthesis, or architectural comparison is required.
+
+### 10.3 Recommended Reading Path (Volumes 1 to 5 & Repo Labs)
+
+Follow the path tailored to your engineering role rather than reading strictly linearly:
+
+| Role / Track | Recommended Reading Order | Hands-On Code & Lab Path |
+| --- | --- | --- |
+| **Backend / API Engineer** | **Vol. 1** (`vol1_foundations.md`) -> **Vol. 2** (`vol2_rag.md`) -> **Vol. 3** (`vol3_tools_mcp.md`) -> **Vol. 5 Ch. 1–3, 8** | `ollama-go-guide/` -> `svc-rag-python/` -> `svc-mcp-go/` -> `make test-all` |
+| **Agent / Tooling Developer** | **Vol. 3** (`vol3_tools_mcp.md`) -> **Vol. 4** (`vol4_harnesses.md`) -> **Vol. 5 Ch. 1, 7, 8** | `mini-agent-go/` -> `mini-agent-cli/` -> `svc-adk-orchestrator-go/` |
+| **Platform / SRE / Security** | **Vol. 1** (KV cache & runtime) -> **Vol. 3** (HMAC & guardrails) -> **Vol. 5 Ch. 2–6, 8–9** | `svc-evals-observability-python/` -> `MODEL_OPS.md` -> `docker-compose.yml` |
+
+| Book Volume | Title & Core Focus | Reference Platform Modules |
+| --- | --- | --- |
+| **Volume 1** (`book/vol1_foundations.md`) | Foundations & Runtime Mechanics: tokens, prefill/decode, KV cache, structured outputs, local SLMs | `ollama-go-guide/`, `MODEL_OPS.md` |
+| **Volume 2** (`book/vol2_rag.md`) | Retrieval-Augmented Generation (RAG), Hybrid Search (BM25 + Dense + RRF), ACLs, and data pipelines | `svc-rag-python/` |
+| **Volume 3** (`book/vol3_tools_mcp.md`) | Tools, Function Calling, Model Context Protocol (MCP), and code-level guardrails | `svc-mcp-go/`, `.mcp.json` |
+| **Volume 4** (`book/vol4_harnesses.md`) | Agent Harnesses, Tool Execution Loops, `AGENTS.md`/`SKILL.md`, and OS/workspace sandboxing | `mini-agent-go/`, `mini-agent-cli/`, `.claude/` |
+| **Volume 5** (`book/vol5_prod_ops_landscape.md`) | Production Operations, Multi-Agent ADK/A2A, CI Evals, OTel, Cross-Industry Blueprints, War Stories & 2026 Landscape | `svc-adk-orchestrator-go/`, `svc-evals-observability-python/`, `web-academy/` |
+
+> NOTE: To verify every module referenced across Volumes 1 through 5 in one pass, run `make test-all` at the repository root, then run `python3 book/build_pdf.py` to regenerate the unified single-page HTML/PDF edition after any documentation update.

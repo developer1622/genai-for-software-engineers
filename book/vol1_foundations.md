@@ -1095,3 +1095,409 @@ Before shipping any GenAI service built on these foundations, verify every item 
 8. **Code-Level Guardrails:** Validate JSON schemas, path boundaries, HMAC policy tokens, and command allowlists in Go/Python, never trust prompt instructions for security.
 9. **Atomic History Compaction:** Evict conversation history in complete `(user -> tool_call -> tool_response)` groups so provider message validators never reject orphaned tool frames.
 10. **Pin Models via Environment + Golden Evals:** Keep model identifiers (`gemini-3.5-flash`, `gemini-3.1-pro-preview`, `gemma-4`) configurable via environment variables backed by deterministic regression tests.
+
+---
+
+## Chapter 10: Hands-On Exercises & Debugging Labs
+
+Reading about tokenization skew, KV cache math, and cold-start timeouts builds intuition, but production instincts come from breaking and measuring real code. The three labs below run locally with zero cloud dependency (and optionally compare against `google-genai` when `GOOGLE_API_KEY` is exported).
+
+### 10.1 Lab 1: Tokenization Skew & UTF-8 Boundary Bugs (Python)
+
+**Objective:** Measure how dramatically bytes-per-token shrinks across prose, Go code, minified JSON, and UUID-heavy logs, then catch and fix a UTF-8 byte-slicing crash.
+
+Run the following script against realistic engineering payloads. If `GOOGLE_API_KEY` is set, it queries `count_tokens` for `gemini-3.5-flash`; otherwise it prints conservative local estimates alongside exact UTF-8 byte lengths:
+
+```python
+from __future__ import annotations
+
+import json
+import os
+import uuid
+
+
+def truncate_utf8_bytes_broken(text: str, max_bytes: int) -> bytes:
+    """Anti-pattern: raw byte slicing can split a multi-byte UTF-8 codepoint."""
+    return text.encode("utf-8")[:max_bytes]
+
+
+def truncate_utf8_bytes_safe(text: str, max_bytes: int) -> str:
+    """Truncate on a valid UTF-8 character boundary without exceeding max_bytes."""
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    # Step backward from max_bytes while landing on UTF-8 continuation bytes (10xxxxxx).
+    end = max_bytes
+    while end > 0 and (raw[end] & 0xC0) == 0x80:
+        end -= 1
+    return raw[:end].decode("utf-8", errors="strict")
+
+
+def run_token_skew_lab() -> None:
+    prose = ("Kubernetes readiness probes isolate cold containers before routing live traffic. " * 20).strip()
+    go_code = ('func CheckPolicy(ctx context.Context, id string) (bool, error) { return id != "", nil }\n' * 15).strip()
+    log_rows = [
+        {"ts": "2026-12-27T11:00:00Z", "pod": f"api-{uuid.uuid4()}", "err": "context deadline exceeded"}
+        for _ in range(12)
+    ]
+    minified_json = json.dumps(log_rows, separators=(",", ":"))
+    uuid_blob = "\n".join(str(uuid.uuid4()) for _ in range(40))
+
+    samples = {
+        "prose": prose,
+        "go_code": go_code,
+        "minified_json": minified_json,
+        "uuid_blob": uuid_blob,
+    }
+
+    api_key = os.environ.get("GOOGLE_API_KEY", "").strip()
+    client = None
+    if api_key:
+        from google import genai
+        client = genai.Client(api_key=api_key)
+
+    print(f"{'Payload':<15} | {'Bytes':>6} | {'Naive /4':>8} | {'Exact/Est':>9} | {'Bytes/Tok':>9}")
+    print("-" * 60)
+    for name, body in samples.items():
+        b_len = len(body.encode("utf-8"))
+        naive = b_len // 4
+        if client is not None:
+            tok = int(client.models.count_tokens(model="gemini-3.5-flash", contents=body).total_tokens)
+        else:
+            # Conservative fallback ratios matching Chapter 2 divisors.
+            div = {"prose": 3.8, "go_code": 3.0, "minified_json": 2.3, "uuid_blob": 1.8}[name]
+            tok = int(-(-b_len // div))
+        print(f"{name:<15} | {b_len:>6} | {naive:>8} | {tok:>9} | {b_len / max(1, tok):>9.2f}")
+
+    # Verify UTF-8 boundary truncation on multi-byte log symbols.
+    tricky = "status=ok 🚀 deployment-ready ✅"
+    broken = truncate_utf8_bytes_broken(tricky, 12)
+    try:
+        broken.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        print(f"\nBroken slice raised UnicodeDecodeError as expected: {exc}")
+
+    safe = truncate_utf8_bytes_safe(tricky, 12)
+    print(f"Safe UTF-8 slice (<=12 bytes): {safe!r} ({len(safe.encode('utf-8'))} bytes)")
+
+
+if __name__ == "__main__":
+    run_token_skew_lab()
+```
+
+**Expected Verification:**
+1. Notice `uuid_blob` and `minified_json` consume roughly **1.8x to 2.2x** more tokens per kilobyte than `naive = len // 4` predicts.
+2. Notice `truncate_utf8_bytes_broken(tricky, 12)` slices mid-way through the 4-byte rocket emoji (`\xf0\x9f\x9a\x80`) and triggers `UnicodeDecodeError`, whereas `truncate_utf8_bytes_safe` backs up to byte 10 (`status=ok `), preventing downstream JSON marshaler failures.
+
+> NOTE: **Lab Extension.** Point `samples["real_logs"]` at a 10 KB Kubernetes event dump from your own cluster and compare `Naive /4` against `client.models.count_tokens`. Use the measured ratio to calibrate your service's local `estimate_tokens_fast` divisor table.
+
+### 10.2 Lab 2: KV Cache Footprint & GPU Concurrency Sizer (Python)
+
+**Objective:** Before provisioning GPU nodes for self-hosted `gemma-4` or `qwen2.5` via vLLM, calculate exact HBM budgets so you never hit unexpected KV-cache eviction thrashing or OOM crashes under concurrent load.
+
+```python
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ModelArch:
+    name: str
+    num_layers: int
+    num_kv_heads: int
+    head_dim: int
+    weights_gb: float
+
+
+def kv_bytes_per_token(arch: ModelArch, kv_dtype_bytes: int) -> int:
+    """2 (K and V) * L * H_kv * D_head * bytes_per_element."""
+    return 2 * arch.num_layers * arch.num_kv_heads * arch.head_dim * kv_dtype_bytes
+
+
+def max_concurrent_requests(
+    arch: ModelArch,
+    gpu_vram_gb: float,
+    context_tokens: int,
+    kv_dtype_bytes: int = 2,
+    activation_overhead_gb: float = 3.0,
+    paged_fragmentation_factor: float = 1.04,
+) -> tuple[float, int]:
+    """Return (single_req_kv_gb, max_concurrency) on a single GPU."""
+    available_kv_bytes = (gpu_vram_gb - arch.weights_gb - activation_overhead_gb) * (1024**3)
+    if available_kv_bytes <= 0:
+        return 0.0, 0
+    per_req_bytes = kv_bytes_per_token(arch, kv_dtype_bytes) * context_tokens * paged_fragmentation_factor
+    per_req_gb = per_req_bytes / (1024**3)
+    return round(per_req_gb, 3), int(available_kv_bytes // per_req_bytes)
+
+
+if __name__ == "__main__":
+    configs = [
+        ("Legacy 7B MHA (BF16 KV)", ModelArch("7b-mha", 32, 32, 128, 14.0), 24.0, 2),
+        ("Modern 27B GQA (BF16 KV)", ModelArch("27b-gqa-q4", 46, 16, 128, 18.0), 80.0, 2),
+        ("Modern 27B GQA (FP8 KV)", ModelArch("27b-gqa-q4", 46, 16, 128, 18.0), 80.0, 1),
+    ]
+    for ctx in (4096, 32768):
+        print(f"\nContext Window = {ctx} tokens")
+        for label, arch, vram, b_elem in configs:
+            req_gb, conc = max_concurrent_requests(arch, vram, ctx, kv_dtype_bytes=b_elem)
+            print(f"  {label:<26} | GPU={vram:>4.0f} GB | KV/req={req_gb:>6.3f} GB | Max Concurrency={conc}")
+```
+
+| Architecture Profile | GPU VRAM | Context ($S$) | Single-Request KV | Max Safe Concurrency |
+| --- | --- | --- | --- | --- |
+| **Legacy 7B MHA (BF16 KV)** | 24 GB | 4,096 | ~2.08 GB | 3 requests |
+| **Legacy 7B MHA (BF16 KV)** | 24 GB | 32,768 | ~16.64 GB | 0 requests (OOM) |
+| **Modern 27B GQA Q4 (BF16 KV)** | 80 GB | 4,096 | ~1.49 GB | 39 requests |
+| **Modern 27B GQA Q4 (BF16 KV)** | 80 GB | 32,768 | ~11.92 GB | 4 requests |
+| **Modern 27B GQA Q4 (FP8 KV)** | 80 GB | 32,768 | ~5.96 GB | 9 requests |
+
+> CAVEAT: **Headroom Matters.** Always reserve 2 to 4 GB of HBM for CUDA graphs, PyTorch activation buffers, and NCCL communication buffers in tensor-parallel setups. Filling 99% of HBM with KV blocks leaves zero room for prefill intermediate tensors and causes sudden OOM crashes during bursty traffic.
+
+### 10.3 Lab 3: Reproducing & Fixing Ollama Cold-Start Timeouts (Go)
+
+**Objective:** Reproduce the exact `http.Client.Timeout` failure seen in `ollama-go-guide/main.go` by forcing Ollama to unload weights (`keep_alive: "0"`), then verify that split transport timeouts plus startup warm-up eliminate the error.
+
+```go
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"time"
+)
+
+const ollamaURL = "http://localhost:11434/api/chat"
+
+type reqBody struct {
+	Model     string        `json:"model"`
+	Messages  []map[string]string `json:"messages"`
+	Stream    bool          `json:"stream"`
+	KeepAlive string        `json:"keep_alive,omitempty"`
+}
+
+func unloadModel(model string) {
+	b, _ := json.Marshal(reqBody{Model: model, Stream: false, KeepAlive: "0"})
+	resp, err := http.Post(ollamaURL, "application/json", bytes.NewReader(b))
+	if err == nil {
+		resp.Body.Close()
+	}
+}
+
+func runNaiveCall(model string, tightTimeout time.Duration) error {
+	// Anti-pattern: Client.Timeout covers dial + model load + full stream read.
+	client := &http.Client{Timeout: tightTimeout}
+	b, _ := json.Marshal(reqBody{
+		Model:     model,
+		Messages:  []map[string]string{{"role": "user", "content": "Return the single word READY."}},
+		Stream:    true,
+		KeepAlive: "15m",
+	})
+	resp, err := client.Post(ollamaURL, "application/json", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+	}
+	return scanner.Err()
+}
+
+func runProductionCall(ctx context.Context, model string, coldHeaderBudget time.Duration) (time.Duration, error) {
+	client := &http.Client{
+		Transport: &http.Transport{
+			DialContext:           (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
+			ResponseHeaderTimeout: coldHeaderBudget,
+		},
+	}
+	start := time.Now()
+	b, _ := json.Marshal(reqBody{
+		Model:     model,
+		Messages:  []map[string]string{{"role": "user", "content": "Return the single word READY."}},
+		Stream:    true,
+		KeepAlive: "15m",
+	})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ollamaURL, bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	var ttft time.Duration
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		var chunk struct {
+			Message struct{ Content string } `json:"message"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &chunk) == nil && chunk.Message.Content != "" && ttft == 0 {
+			ttft = time.Since(start)
+		}
+	}
+	return ttft, scanner.Err()
+}
+
+func main() {
+	model := "qwen2.5:0.5b"
+	unloadModel(model)
+
+	// Step 1: Observe naive timeout failing on cold header wait or tight stream budget.
+	if err := runNaiveCall(model, 1500*time.Millisecond); err != nil {
+		fmt.Printf("[EXPECTED FAIL] naive Client.Timeout tripped: %v\n", err)
+	}
+
+	// Step 2: Cold production call with generous ResponseHeaderTimeout.
+	unloadModel(model)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	coldTTFT, err := runProductionCall(ctx, model, 30*time.Second)
+	fmt.Printf("Cold TTFT: %v (err=%v)\n", coldTTFT, err)
+
+	// Step 3: Warm production call immediately afterward (keep_alive=15m pinned weights).
+	warmTTFT, err := runProductionCall(ctx, model, 30*time.Second)
+	fmt.Printf("Warm TTFT: %v (err=%v)\n", warmTTFT, err)
+}
+```
+
+> WARNING: **Do Not Use `keep_alive: "0"` in Production.** Setting `keep_alive: "0"` forces Ollama to evict weights from RAM immediately after every single request, turning every user request into a cold start. Use `keep_alive: "0"` strictly in chaos/lab scripts, and use `"15m"` (or `-1` for dedicated inference nodes) in production.
+
+---
+
+## Chapter 11: Production War Stories
+
+Every principle in Chapters 1 through 8 exists because teams learned it the hard way during live incidents. Below are three recurring production failure modes and the exact telemetry signatures that expose them.
+
+### 11.1 War Story 1: The 40-Turn Agent Context Blowup & HTTP 400 Crash
+
+**Incident Summary:** An automated Kubernetes incident-triage agent built on `gemini-3.5-flash` performed cleanly during staging tests (3 to 5 turns per ticket). During its first real production spike, per-ticket inference cost jumped from $0.03 to $1.85, TTFT climbed past 11 seconds, and 28% of active investigations crashed midway with `HTTP 400 INVALID_ARGUMENT: function_call without matching function_response`.
+
+**Root Cause (Two Compounding Bugs):**
+1. **Uncapped Telemetry Reads:** The agent's `query_pod_logs` tool returned raw `kubectl logs` payloads up to 140 KB containing escaped JSON and UUIDs (~65,000 tokens per tool call). Across 15 turns, cumulative input tokens followed an arithmetic series: $65\text{k} + 130\text{k} + \dots$, burning millions of input tokens per session.
+2. **Naive History Slicing:** When total tokens finally approached the service's 128k ceiling, a panic-patch engineer added `history = history[-10:]` to keep the last 10 messages. Whenever message `-10` landed on a `function_response` whose paired `function_call` sat at message `-11`, the provider API rejected the malformed turn sequence with HTTP 400.
+
+**Permanent Fix:**
+- Enforce head+tail truncation (`truncate_head_tail`) at the tool boundary before any observation enters conversation state.
+- Replace raw message-list slicing with atomic `TurnGroup` eviction (Chapter 8.4), guaranteeing every `(user -> tool_call -> tool_response)` unit stays intact or gets evicted together.
+
+> DANGER: **Never Retry HTTP 400 Schema Panics.** If your orchestrator sends an orphaned `function_response` or invalid UTF-8 string and gets `HTTP 400`, exponential backoff retries will fail deterministically every time while burning worker threads. Treat `400` as a non-retryable client-state bug and alert immediately.
+
+### 11.2 War Story 2: Silent Prefix Cache Busting After an Observability Refactor
+
+**Incident Summary:** After deploying an observability cleanup PR that touched zero prompt wording, P95 TTFT on a code-review assistant jumped from **340 ms to 2.35 s** and daily token spend doubled. Error rates stayed at `0%`, so standard health checks stayed green for four days.
+
+**Root Cause:** The PR introduced two subtle byte-level mutations at offset `0` of the request payload:
+1. A tracing middleware prepended `Trace-ID: <uuid> | Timestamp: <rfc3339>` to the top of `system_instruction` so engineers could correlate logs inside model debug traces.
+2. A refactor moved tool definitions from a static JSON file into a Go `map[string]ToolSpec` and serialized them directly via `json.Marshal`. Go randomizes map iteration order per process and per loop, permuting the tool JSON array on every request.
+
+Because prefix cache block hashes chain sequentially from token `0`, changing the first 20 tokens and shuffling the next 2,000 invalidated **100% of cached KV prefix blocks** on every single API call.
+
+**Permanent Fix in Go:**
+
+```go
+package promptcache
+
+import (
+	"cmp"
+	"encoding/json"
+	"slices"
+)
+
+type ToolSpec struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	SchemaJSON  string `json:"schema_json"`
+}
+
+// BuildCanonicalPrefix guarantees byte-identical prefix output across processes and turns.
+// Volatile metadata (trace_id, timestamp, user_id) MUST go only in the trailing user turn.
+func BuildCanonicalPrefix(baseSystemPrompt string, tools map[string]ToolSpec) (string, error) {
+	ordered := make([]ToolSpec, 0, len(tools))
+	for _, spec := range tools {
+		ordered = append(ordered, spec)
+	}
+	slices.SortFunc(ordered, func(a, b ToolSpec) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	rawTools, err := json.Marshal(ordered)
+	if err != nil {
+		return "", err
+	}
+	return baseSystemPrompt + "\n\n# Registered Tools\n" + string(rawTools), nil
+}
+```
+
+> NOTE: **Telemetry That Catches This in Minutes.** Export `cached_content_token_count / prompt_token_count` (or `prompt_eval_duration_ms` in self-hosted stacks) as a Prometheus gauge. A sudden drop in cache-hit ratio from `>80%` to `0%` on a high-prefix workload triggers an alert immediately after deploy.
+
+### 11.3 War Story 3: The Cascade Misroute & Retry Storm
+
+**Incident Summary:** During a downstream database slowdown, an incident-classification service backed by local `qwen2.5:0.5b` (Tier 1) and `gemini-3.5-flash` (Tier 2) spiked to 45 s p99 latency, exhausted worker pools, and caused Ollama's container to OOM-kill twice.
+
+**Root Cause:**
+1. Under load, tiny `qwen2.5:0.5b` intermittently wrapped JSON responses in conversational filler (`Here is the JSON:\n{"severity": ...}`).
+2. The HTTP client retried JSON parse failures **3 times against the same local `qwen2.5:0.5b` model** with no per-request `context.WithTimeout`, multiplying local CPU queue depth by 3x during the spike.
+3. Simultaneously, a "resiliency" fallback allowed `gemini-3.5-flash` `429 Rate Limit` errors to route *back down* to `qwen2.5:0.5b`, creating a bidirectional retry cycle that flooded local RAM with concurrent prefill contexts.
+
+**Permanent Fix:**
+- Enforce a strict **forward-only DAG cascade** (Tier 0 -> Tier 1 -> Tier 2 -> Tier 3). Higher tiers never fall back downward to weaker models on overload; instead they shed non-critical traffic or return deterministic Tier 0 rules.
+- Give Tier 1 **exactly one attempt** with a strict deadline (e.g., `1500 ms` warm budget). Any timeout or JSON schema failure promotes immediately to Tier 2 (`gemini-3.5-flash`) inside the same parent `context.WithTimeout`.
+
+| War Story | Primary Symptom | Root Cause | Decisive Telemetry Signal | Permanent Guardrail |
+| --- | --- | --- | --- | --- |
+| **Context Blowup** | $1.85/ticket + HTTP 400 crashes | Uncapped 140 KB logs + `messages[-10:]` slicing | Monotonic `prompt_token_count` growth + 400 error spike | Head+tail tool cap + atomic `TurnGroup` eviction |
+| **Cache Busting** | 7x TTFT jump + 2x token spend | Trace ID at byte 0 + Go map tool ordering | `cached_token_ratio` drop from 85% to 0% | `slices.SortFunc` + volatile fields at tail only |
+| **Cascade Storm** | 45 s p99 + Ollama OOM | 3x same-tier SLM retries + cyclic Tier 2 -> Tier 1 fallback | Ollama active queue depth + local retry rate | Strict forward-only DAG + 1-shot edge timeout |
+
+---
+
+## Chapter 12: FAQ & Interview Questions for Backend Engineers
+
+### 12.1 Frequently Asked Engineering Questions
+
+**Q1: Why not just pass `len(text) / 4` everywhere instead of writing profile-aware token estimators?**  
+Because `len(text) / 4` undercounts minified JSON, stack traces, and UUIDs by 40% to 120%. In a tight 8k or 32k context budget, undercounting causes surprise `MAX_TOKENS` truncation or `HTTP 400` context-length overflows right when incidents produce the noisiest logs.
+
+**Q2: When should I choose Prefix Caching vs. Hybrid RAG vs. Fine-Tuning?**  
+Use **Prefix Caching** when the same static context (system rules, tool schemas, core API docs under ~50k tokens) repeats across many turns or users. Use **Hybrid RAG** when knowledge is large, multi-gigabyte, or changes continuously (incidents, tickets, live codebases). Use **Fine-Tuning** only when you need consistent output style, domain-specific behavior, or smaller-model latency on stable tasks where prompt examples alone plateau.
+
+**Q3: Why does increasing batch size boost decode throughput without hurting TTFT proportionately?**  
+During single-user decode (GEMV), the GPU spends almost all its time streaming gigabytes of model weights from HBM for a single token vector. Batching 16 concurrent decode tokens loads the weights **once** from HBM and multiplies them against 16 vectors in Tensor Cores, utilizing compute that was previously sitting idle behind memory bandwidth.
+
+**Q4: Can prompt engineering alone stop a model from calling `create_incident` improperly?**  
+No. Prompts guide expected behavior; they do not enforce authorization. Any untrusted log line, ticket body, or web snippet can inject conflicting instructions. Enforce policy checks, HMAC approval tokens, idempotency keys, and path sandboxes inside Go or Python code at tool execution time.
+
+> NOTE: **Separating Inference Bugs from Harness Bugs.** In interviews and incident triage alike, always isolate whether a failure belongs to the **stateless forward pass** (tokenization, temperature, quantization loss) or the **user-space harness** (timeout config, prefix ordering, history eviction, guardrail validation). Over 80% of production GenAI outages live in the harness.
+
+### 12.2 Backend GenAI Systems Interview Questions (With Answer Rubrics)
+
+| Topic | Interview Question | What Strong Candidates Cover |
+| --- | --- | --- |
+| **Streaming Timeouts** | How do you configure `http.Client` in Go for a local or cloud streaming LLM gateway? | Never set `Client.Timeout` on streams; split `DialContext`, `ResponseHeaderTimeout` (cold-start load budget), per-chunk read deadlines, and `context.WithCancel` propagation. |
+| **HBM Capacity Planning** | You need 64 concurrent users at 32k context on a 27B model. How do you size GPU memory? | Compute `2 * L * H_kv * D_head * S * B_dtype` per request; explain GQA vs MHA savings, FP8 KV trade-offs, PagedAttention fragmentation (<4%), and activation headroom. |
+| **Latency & Cost Regression** | QPS is flat, prompt length is flat, yet TTFT tripled and spend doubled overnight. Where do you look? | Check prefix cache hit ratio (`cached_content_token_count`); audit offset-0 mutations (timestamps, request IDs, unsorted Go maps in tool schemas). |
+| **Cascade Architecture** | Design a triage pipeline handling 100k events/day under strict p99 latency and cost budgets. | 4-tier DAG: Tier 0 regex/PII/cache -> Tier 1 edge SLM (`qwen2.5:0.5b` / `gemma-4`) -> Tier 2 (`gemini-3.5-flash`) -> Tier 3 (`gemini-3.1-pro-preview`), with code-verified JSON schemas and no downward cycles. |
+| **Agent Memory Compaction** | Your tool-calling agent hits context limits on turn 20. How do you trim history safely? | Head+tail truncation on oversized tool outputs; atomic `TurnGroup` eviction keeping `(user, function_call, function_response)` indivisible; rolling summary slot. |
+| **Tool-Execution Security** | A model must read workspace files and trigger PagerDuty incidents. How do you prevent prompt injection damage? | Treat tool outputs as untrusted data; resolve symlinks + check `filepath.Rel` workspace bounds; require code-minted HMAC `policy_approval_token` + `idempotency_key` inside `create_incident`. |
+
+#### Deep-Dive Sample Q&A
+
+**Question: "We switched from a 32k prompt to a 128k prompt on our self-hosted GQA model, and suddenly active concurrency collapsed from 32 users to 4 users while TTFT jumped nearly 10x. Explain the systems physics."**
+
+*Strong Answer:*  
+Two separate bottlenecks hit at once:
+1. **Prefill Compute ($O(N^2)$ attention):** Even with FlashAttention reducing temporary HBM from $O(N^2)$ to $O(N)$, attention FLOPs still scale quadratically with sequence length $N$. Jumping 4x in prompt length increases attention FLOPs by up to ~16x (and projection FLOPs by 4x), explaining the ~10x TTFT jump unless prefix caching hits most of the prompt or chunked prefill isolates decode users.
+2. **Linear KV Cache Growth ($O(N)$ HBM):** Each user's KV cache tensor grows linearly (`4x` larger at 128k than 32k). Even with GQA shrinking `H_kv`, at 128k tokens a single request consumes tens of gigabytes of HBM, leaving room for only ~4 concurrent sequences alongside static model weights. Mitigations include aggressive context budgeting (Chapter 8), Hybrid RAG instead of stuffing full logs, FP8 KV quantization, and prefix caching so shared system/doc blocks are stored once in HBM instead of duplicated across users.
+
+**Question: "Why did our Go service start returning HTTP 400 errors only after we added conversation-history trimming?"**
+
+*Strong Answer:*  
+Provider chat APIs enforce a strict state machine on tool interactions: every assistant `function_call` must be immediately paired with a `function_response`, and a `function_response` cannot appear without its preceding `function_call`. Trimming by raw message count (`messages[-N:]`) or token count can slice right between a `function_call` and its `function_response`, leaving an orphaned frame. The fix is grouping messages into atomic `TurnGroup` units `(user_turn + all paired tool_call/tool_response messages)` and evicting only whole groups, while validating pair invariants in unit tests before shipping.
+
+> WARNING: **Red Flag in Architecture Reviews.** Whenever a candidate's answer to context rot, cost spikes, or latency regressions is *"switch to a model with a 2M token window,"* probe immediately on prefill FLOPs, KV HBM math, lost-in-the-middle recall degradation, and per-turn quadratic compounding. Larger windows expand capacity; they do not repeal systems physics.
