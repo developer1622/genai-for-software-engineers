@@ -392,7 +392,7 @@ def main() -> None:
           </div>
           <div class="callout callout-note">
             <div class="callout-label">NOTE</div>
-            <div class="callout-body">All code snippets are grounded in the working multi-repo workspace (<code>svc-rag-python/</code>, <code>svc-mcp-go/</code>, <code>svc-adk-orchestrator-go/</code>, <code>svc-evals-observability-python/</code>, <code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, and <code>ollama-go-guide/</code>).</div>
+            <div class="callout-body">All code snippets are grounded in the working multi-repo workspace (<code>svc-rag-python/</code>, <code>svc-mcp-go/</code>, <code>svc-adk-orchestrator-go/</code>, <code>svc-evals-observability-python/</code>, <code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, and <code>ollama-go-guide/</code>). Full source code and runnable repos are on GitHub: <a href="https://github.com/developer1622/genai-for-software-engineers">github.com/developer1622/genai-for-software-engineers</a>.</div>
           </div>
           <div class="callout callout-warning">
             <div class="callout-label">WARNING</div>
