@@ -1,6 +1,6 @@
 # Complete GenAI Engineering Guide for Developers (December 2026 Edition)
 
-Written for engineers of every experience level—from students writing their first API to staff engineers designing distributed systems. Every AI concept maps directly to familiar software engineering primitives.
+Written for engineers of every experience level, from students writing their first API to staff engineers designing distributed systems. Every AI concept maps directly to familiar software engineering primitives.
 
 ---
 
@@ -51,12 +51,12 @@ They are normal user-space processes running a `while` loop under your OS user p
 
 ## Part 2: Real-World Use Cases Across Industries
 
-1. **FinTech & Banking** — Automated settlement triage, fraud explanation, policy-gated incident creation with mandatory idempotency keys and HMAC audit trails.
-2. **Healthcare & Life Sciences** — Edge PII/PHI scrubbing with small open models (Gemma) before routing complex clinical or FHIR gateway incidents to frontier reasoning models (Gemini 2.5 Pro).
-3. **DevOps & Cloud SRE** — Autonomous `CrashLoopBackOff` triage, log/trace correlation, runbook lookup via Hybrid RAG, and Human-in-the-Loop (HITL) approval gates before SEV1 rollbacks.
-4. **E-Commerce & Retail** — Real-time checkout conversion drop investigation, Redis lock contention checks, and grounded customer support assistants citing live order/policy docs.
-5. **Developer Productivity** — Repository-aware coding agents (`agy`, Claude Code, Codex, OpenCode, VS Code Copilot) running tests, drafting PRs, and enforcing `AGENTS.md` standards.
-6. **Security & Compliance** — Automated PR security review, policy-as-code verification (OPA/Rego), and audit-ready distributed tracing via OpenTelemetry.
+1. **FinTech & Banking**: Automated settlement triage, fraud explanation, policy-gated incident creation with mandatory idempotency keys and HMAC audit trails.
+2. **Healthcare & Life Sciences**: Edge PII/PHI scrubbing with small open models (Gemma) before routing complex clinical or FHIR gateway incidents to frontier reasoning models (Gemini 2.5 Pro).
+3. **DevOps & Cloud SRE**: Autonomous `CrashLoopBackOff` triage, log/trace correlation, runbook lookup via Hybrid RAG, and Human-in-the-Loop (HITL) approval gates before SEV1 rollbacks.
+4. **E-Commerce & Retail**: Real-time checkout conversion drop investigation, Redis lock contention checks, and grounded customer support assistants citing live order/policy docs.
+5. **Developer Productivity**: Repository-aware coding agents (`agy`, Claude Code, Codex, OpenCode, VS Code Copilot) running tests, drafting PRs, and enforcing `AGENTS.md` standards.
+6. **Security & Compliance**: Automated PR security review, policy-as-code verification (OPA/Rego), and audit-ready distributed tracing via OpenTelemetry.
 
 ---
 

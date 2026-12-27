@@ -10,7 +10,7 @@ When we ran `ollama-go-guide/main.go` against `smollm2:135m` (`270 MB`), our ini
 **What to do in production:**
 - **Warm up models at startup** (or send a lightweight keep-alive ping during readiness checks).
 - **Separate connect timeout from read/generation timeout** (e.g., `5s` connect, `90s+` generation for local CPU inference).
-- **Never block user-facing HTTP workers** indefinitely—use `context.WithTimeout` and return structured fallback errors.
+- **Never block user-facing HTTP workers** indefinitely, use `context.WithTimeout` and return structured fallback errors.
 
 ---
 
@@ -36,9 +36,9 @@ Never pay frontier-model prices for work a 10-line regex or a tiny local model c
 ---
 
 ## 4. Production Checklist (Before Shipping to Users)
-1. **Timeouts & Retries** — Use bounded retries with exponential backoff; never retry non-idempotent tool calls without an `idempotency_key`.
-2. **Code-Level Guardrails** — Validate HMAC policy tokens, JSON schemas, and workspace path boundaries in Go/Python code, never in prompts alone.
-3. **Token Budgets & Truncation** — Cap file reads, RAG chunks, and tool outputs so one huge log file cannot blow up context or cost.
-4. **Structured Observability** — Emit OpenTelemetry spans (`traceparent`) across Go ADK → Python RAG → Go MCP → Model so you can see exactly whether latency came from retrieval, cold-start, or token generation.
-5. **Evals in CI** — Keep a small golden test suite (`svc-evals-observability-python/`) with deterministic assertions + rubric checks so prompt or model swaps never silently regress quality.
-6. **Secret Hygiene** — Keep `GOOGLE_API_KEY` only in environment variables or a gitignored `.env` file. Never commit API keys to source control.
+1. **Timeouts & Retries**: Use bounded retries with exponential backoff; never retry non-idempotent tool calls without an `idempotency_key`.
+2. **Code-Level Guardrails**: Validate HMAC policy tokens, JSON schemas, and workspace path boundaries in Go/Python code, never in prompts alone.
+3. **Token Budgets & Truncation**: Cap file reads, RAG chunks, and tool outputs so one huge log file cannot blow up context or cost.
+4. **Structured Observability**: Emit OpenTelemetry spans (`traceparent`) across Go ADK → Python RAG → Go MCP → Model so you can see exactly whether latency came from retrieval, cold-start, or token generation.
+5. **Evals in CI**: Keep a small golden test suite (`svc-evals-observability-python/`) with deterministic assertions + rubric checks so prompt or model swaps never silently regress quality.
+6. **Secret Hygiene**: Keep `GOOGLE_API_KEY` only in environment variables or a gitignored `.env` file. Never commit API keys to source control.

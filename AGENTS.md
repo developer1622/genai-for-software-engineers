@@ -1,4 +1,4 @@
-# AGENTS.md — GenAI-Driven Engineering Platform
+# AGENTS.md: GenAI-Driven Engineering Platform
 
 This repository is the umbrella workspace for **Intro to GenAI-Driven Engineering for Software Engineers**.
 
