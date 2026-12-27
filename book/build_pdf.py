@@ -1,0 +1,413 @@
+from __future__ import annotations
+
+import html
+import re
+from pathlib import Path
+
+BOOK_DIR = Path(__file__).parent
+VOLUMES = [
+    ("Volume I", "Foundations, Models, KV Cache & Local SLMs", BOOK_DIR / "vol1_foundations.md"),
+    ("Volume II", "RAG in Plain English, Hybrid Search & Data Pipelines", BOOK_DIR / "vol2_rag.md"),
+    ("Volume III", "Tools, Function Calling, MCP & Code-Level Guardrails", BOOK_DIR / "vol3_tools_mcp.md"),
+    ("Volume IV", "Coding Agent Harnesses & Minimal Replicas", BOOK_DIR / "vol4_harnesses.md"),
+    ("Volume V", "Multi-Agent Systems, Evals, Model Ops & 2026 Landscape", BOOK_DIR / "vol5_prod_ops_landscape.md"),
+]
+
+CALLOUT_RE = re.compile(r"^>\s*\*\*(NOTE|CAVEAT|WARNING|DANGER)[:\*]*\*?\*?\s*(.*)", re.IGNORECASE)
+
+
+def clean_math(expr: str) -> str:
+    s = expr.strip()
+    s = re.sub(r"\\text\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1) / (\2)", s)
+    s = re.sub(r"\\sqrt\{([^}]*)\}", r"sqrt(\1)", s)
+    for old, new in [
+        (r"\_", "_"),
+        (r"\dots", "…"),
+        (r"\ldots", "…"),
+        (r"\cdots", "⋯"),
+        (r"\times", "×"),
+        (r"\cdot", "·"),
+        (r"\le", "≤"),
+        (r"\ge", "≥"),
+        (r"\theta", "θ"),
+        (r"\alpha", "α"),
+        (r"\beta", "β"),
+        (r"\lambda", "λ"),
+        (r"\sum", "Σ"),
+        (r"\in", "∈"),
+        (r"\rightarrow", "→"),
+        (r"\to", "→"),
+    ]:
+        s = s.replace(old, new)
+    return s.strip()
+
+
+def inline_md(text: str) -> str:
+    text = re.sub(r"\$\$([^$]+)\$\$", lambda m: f'<code class="formula-inline">{html.escape(clean_math(m.group(1)))}</code>', text)
+    text = re.sub(r"\$([^$\n]+)\$", lambda m: f'<code class="formula-inline">{html.escape(clean_math(m.group(1)))}</code>', text)
+    text = html.escape(text)
+    text = text.replace('&lt;code class=&quot;formula-inline&quot;&gt;', '<code class="formula-inline">').replace('&lt;/code&gt;', '</code>')
+    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
+    return text
+
+
+def highlight_code(code: str, lang: str) -> str:
+    esc = html.escape(code)
+    l = lang.lower()
+    if l not in ("go", "golang", "python", "py", "bash", "sh", "json", "sql"):
+        return esc
+    tokens: list[str] = []
+
+    def stash(m: re.Match[str], cls: str) -> str:
+        idx = len(tokens)
+        tokens.append(f'<span class="{cls}">{m.group(0)}</span>')
+        return f"\x00TOK{idx}\x00"
+
+    # Comments
+    if l in ("go", "golang"):
+        esc = re.sub(r"//[^\n]*", lambda m: stash(m, "syn-cmt"), esc)
+    elif l in ("python", "py", "bash", "sh"):
+        esc = re.sub(r"#[^\n]*", lambda m: stash(m, "syn-cmt"), esc)
+    elif l == "sql":
+        esc = re.sub(r"--[^\n]*", lambda m: stash(m, "syn-cmt"), esc)
+    # Strings
+    esc = re.sub(r"&quot;[^&\n]*?&quot;|&#x27;[^&\n]*?&#x27;", lambda m: stash(m, "syn-str"), esc)
+    # Keywords
+    if l in ("go", "golang"):
+        esc = re.sub(r"\b(package|import|func|type|struct|interface|return|if|else|for|range|switch|case|default|defer|go|var|const|map|chan|select|nil|true|false|err|error|string|int|bool|byte|any)\b", r'<span class="syn-kw">\1</span>', esc)
+    elif l in ("python", "py"):
+        esc = re.sub(r"\b(def|class|return|if|elif|else|for|in|while|import|from|as|try|except|with|None|True|False|and|or|not|async|await|str|int|float|bool|dict|list)\b", r'<span class="syn-kw">\1</span>', esc)
+    elif l == "sql":
+        esc = re.sub(r"\b(SELECT|FROM|WHERE|INSERT|INTO|VALUES|UPDATE|SET|CREATE|TABLE|INDEX|JOIN|LEFT|ON|AS|ORDER|BY|LIMIT|WITH|GROUP|DESC|ASC)\b", r'<span class="syn-kw">\1</span>', esc)
+    # Numbers
+    esc = re.sub(r"\b(\d+(?:\.\d+)?)\b", r'<span class="syn-num">\1</span>', esc)
+    for idx, tok in enumerate(tokens):
+        esc = esc.replace(f"\x00TOK{idx}\x00", tok)
+    return esc
+
+
+def md_to_html(md: str) -> str:
+    lines = md.splitlines()
+    out: list[str] = []
+    in_code = False
+    code_buf: list[str] = []
+    code_lang = ""
+    in_table = False
+    in_list = False
+    in_callout = False
+    callout_type = ""
+    callout_buf: list[str] = []
+
+    def close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            out.append("</ul>")
+            in_list = False
+
+    def close_table() -> None:
+        nonlocal in_table
+        if in_table:
+            out.append("</tbody></table>")
+            in_table = False
+
+    def close_callout() -> None:
+        nonlocal in_callout, callout_buf
+        if in_callout:
+            body = " ".join(inline_md(x) for x in callout_buf)
+            out.append(
+                f'<div class="callout callout-{callout_type.lower()}">'
+                f'<div class="callout-label">{callout_type}</div>'
+                f'<div class="callout-body">{body}</div></div>'
+            )
+            in_callout = False
+            callout_buf = []
+
+    for line in lines:
+        if line.startswith("```"):
+            close_list()
+            close_table()
+            close_callout()
+            if not in_code:
+                in_code = True
+                code_lang = line[3:].strip()
+                code_buf = []
+            else:
+                in_code = False
+                esc = highlight_code("\n".join(code_buf), code_lang)
+                out.append(
+                    f'<div class="code-wrap"><button class="copy-btn" onclick="copyCode(this)">Copy</button>'
+                    f'<pre class="lang-{html.escape(code_lang)}"><code>{esc}</code></pre></div>'
+                )
+            continue
+
+        if in_code:
+            code_buf.append(line)
+            continue
+
+        if line.strip().startswith(">"):
+            close_list()
+            close_table()
+            m = CALLOUT_RE.match(line.strip())
+            if m:
+                close_callout()
+                in_callout = True
+                callout_type = m.group(1).upper()
+                callout_buf = [m.group(2)] if m.group(2) else []
+            elif in_callout:
+                callout_buf.append(line.strip()[1:].strip())
+            else:
+                out.append(f"<blockquote>{inline_md(line.strip()[1:].strip())}</blockquote>")
+            continue
+        else:
+            close_callout()
+
+        if "|" in line and line.strip().startswith("|") and line.strip().endswith("|"):
+            close_list()
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if all(re.match(r"^:?-{2,}:?$", c) for c in cells):
+                continue
+            if not in_table:
+                in_table = True
+                ths = "".join(f"<th>{inline_md(c)}</th>" for c in cells)
+                out.append(f"<table><thead><tr>{ths}</tr></thead><tbody>")
+            else:
+                tds = "".join(f"<td>{inline_md(c)}</td>" for c in cells)
+                out.append(f"<tr>{tds}</tr>")
+            continue
+        else:
+            close_table()
+
+        s = line.strip()
+        if not s:
+            close_list()
+            continue
+        if s == "---":
+            close_list()
+            out.append("<hr />")
+            continue
+        if s.startswith("$$") and s.endswith("$$") and len(s) > 4:
+            close_list()
+            expr = html.escape(clean_math(s[2:-2]))
+            out.append(f'<div class="formula-box"><code>{expr}</code></div>')
+            continue
+        if s.startswith("# "):
+            close_list()
+            out.append(f'<h1 class="chapter-break">{inline_md(s[2:])}</h1>')
+        elif s.startswith("## "):
+            close_list()
+            out.append(f"<h2>{inline_md(s[3:])}</h2>")
+        elif s.startswith("### "):
+            close_list()
+            out.append(f"<h3>{inline_md(s[4:])}</h3>")
+        elif s.startswith("#### "):
+            close_list()
+            out.append(f"<h4>{inline_md(s[5:])}</h4>")
+        elif s.startswith(("- ", "* ")):
+            if not in_list:
+                in_list = True
+                out.append("<ul>")
+            out.append(f"<li>{inline_md(s[2:])}</li>")
+        elif re.match(r"^\d+\.\s+", s):
+            if not in_list:
+                in_list = True
+                out.append("<ul>")
+            out.append(f"<li>{inline_md(re.sub(r'^\\d+\\.\\s+', '', s))}</li>")
+        else:
+            close_list()
+            out.append(f"<p>{inline_md(s)}</p>")
+
+    close_list()
+    close_table()
+    close_callout()
+    return "\n".join(out)
+
+
+CSS = """
+@page { size: A4 portrait; margin: 15mm 14mm 16mm 14mm; }
+* { box-sizing: border-box; }
+:root { --bg: #ffffff; --surface: #f8fafc; --border: #e4e4e7; --text: #09090b; --muted: #52525b; --accent: #10b981; }
+html.dark { --bg: #000000; --surface: #181818; --border: #272727; --text: #ffffff; --muted: #a1a1aa; }
+html, body { background: var(--bg); color: var(--text); margin: 0; padding: 0; font-family: "Geist", system-ui, sans-serif; font-size: 10pt; line-height: 1.65; -webkit-font-smoothing: antialiased; }
+.topbar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: space-between; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.topbar .brand { font-weight: 600; font-size: 10pt; }
+.topbar .actions { display: flex; gap: 8px; }
+.btn { font-family: "Geist", sans-serif; font-size: 8.5pt; font-weight: 600; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+.btn-primary { background: #10b981; border-color: #10b981; color: #000000; }
+.layout { display: flex; max-width: 1280px; margin: 0 auto; }
+.sidebar { width: 240px; flex-shrink: 0; position: sticky; top: 49px; height: calc(100vh - 49px); overflow-y: auto; border-right: 1px solid var(--border); padding: 16px 12px; background: var(--bg); }
+.sidebar .slabel { font-size: 7.5pt; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; padding: 0 8px 8px; }
+.sidebar a { display: block; font-size: 8.5pt; color: var(--muted); text-decoration: none; padding: 6px 8px; border-radius: 6px; margin-bottom: 2px; }
+.sidebar a:hover { background: var(--surface); color: var(--text); }
+.content { flex: 1; min-width: 0; max-width: 820px; margin: 0 auto; padding: 24px 28px 60px; }
+.code-wrap { position: relative; margin: 10px 0; }
+.copy-btn { position: absolute; top: 7px; right: 7px; font-family: "Geist Mono", monospace; font-size: 7pt; font-weight: 600; background: #272727; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 4px; padding: 3px 8px; cursor: pointer; }
+.copy-btn:hover { background: #3f3f46; }
+@media (max-width: 900px) { .sidebar { display: none; } .content { padding: 16px; } }
+@media print {
+  html, body { background: #ffffff !important; color: #000000 !important; }
+  .topbar, .sidebar, .copy-btn { display: none !important; }
+  .layout, .content { display: block; max-width: none; margin: 0; padding: 0; }
+}
+.cover { page-break-after: always; break-after: page; background: #faf6ee; min-height: 252mm; padding: 24mm 16mm; border: 1px solid #e7e2d5; border-radius: 6px; display: flex; flex-direction: column; justify-content: space-between; margin-bottom: 12mm; }
+.pill { display: inline-block; font-size: 7.5pt; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #166534; background: #dcfce7; padding: 4px 10px; border-radius: 999px; }
+.cover h1 { font-size: 28pt; line-height: 1.14; letter-spacing: -0.03em; margin: 14px 0; color: #09090b; border: none; padding: 0; }
+.cover .sub { font-size: 11.5pt; color: #3f3f46; max-width: 155mm; }
+.cover-box { background: #ffffff; border: 1px solid #e4e4e7; border-radius: 8px; padding: 14px 18px; font-size: 9.2pt; color: #27272a; }
+.meta-grid { display: flex; justify-content: space-between; border-top: 1px solid #d4d4d8; padding-top: 10px; font-size: 8.8pt; color: #3f3f46; }
+.page-break { page-break-before: always; break-before: page; }
+.chapter-break { page-break-before: always; break-before: page; margin-top: 0; }
+.vol-banner { page-break-before: always; break-before: page; background: #0f172a; color: #f8fafc; padding: 18mm 14mm; border-radius: 8px; margin: 8mm 0 8mm; }
+.vol-banner .vnum { font-size: 9.5pt; letter-spacing: 0.14em; text-transform: uppercase; color: #34d399; font-weight: 700; }
+.vol-banner h1 { font-size: 23pt; margin: 8px 0 6px; color: #ffffff; border: none; padding: 0; }
+.vol-banner p { font-size: 10.5pt; color: #cbd5e1; margin: 0; }
+h1 { font-size: 16.5pt; color: var(--text); border-bottom: 1.5px solid var(--border); padding-bottom: 5px; margin-top: 14px; page-break-after: avoid; }
+h2 { font-size: 12.5pt; color: var(--text); margin-top: 16px; page-break-after: avoid; }
+h3 { font-size: 10.5pt; color: var(--text); margin-top: 11px; page-break-after: avoid; }
+p, li { margin: 4.5px 0; orphans: 3; widows: 3; color: var(--text); }
+ul { padding-left: 18px; }
+code { font-family: "Geist Mono", "DejaVu Sans Mono", monospace; font-size: 7.9pt; background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 1px 4px; border-radius: 3px; }
+pre { background: #1e1e1e; color: #d4d4d4; border: 1px solid #333333; padding: 10px 12px; border-radius: 6px; font-size: 7.4pt; line-height: 1.45; page-break-inside: avoid; break-inside: avoid; white-space: pre-wrap; word-break: break-word; overflow: hidden; }
+pre code { background: none; color: inherit; border: none; padding: 0; font-size: inherit; }
+.syn-kw { color: #569cd6; font-weight: 500; }
+.syn-str { color: #ce9178; }
+.syn-cmt { color: #6a9955; }
+.syn-num { color: #b5cea8; }
+table { width: 100%; border-collapse: collapse; margin: 9px 0; font-size: 7.8pt; page-break-inside: avoid; break-inside: avoid; table-layout: fixed; word-wrap: break-word; }
+th, td { border: 1px solid var(--border); padding: 5px 7px; text-align: left; vertical-align: top; color: var(--text); }
+th { background: var(--surface); font-weight: 600; color: var(--text); }
+blockquote { border-left: 3px solid #10b981; margin: 7px 0; padding: 4px 10px; color: var(--muted); background: var(--surface); }
+.callout { border-radius: 6px; padding: 9px 12px; margin: 9px 0; page-break-inside: avoid; break-inside: avoid; border: 1px solid; }
+.callout-label { font-size: 7.2pt; font-weight: 700; letter-spacing: 0.08em; margin-bottom: 2px; }
+.callout-body { font-size: 8.6pt; }
+.callout-note { background: rgba(59,130,246,0.12); border-color: #3b82f6; color: var(--text); }
+.callout-caveat { background: rgba(245,158,11,0.12); border-color: #f59e0b; color: var(--text); }
+.callout-warning { background: rgba(249,115,22,0.12); border-color: #f97316; color: var(--text); }
+.callout-danger { background: rgba(239,68,68,0.12); border-color: #ef4444; color: var(--text); }
+.formula-box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; margin: 8px 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }
+.formula-box code { font-family: "Geist Mono", "DejaVu Sans Mono", monospace; font-size: 8.6pt; background: none; border: none; color: var(--text); }
+.formula-inline { font-family: "Geist Mono", "DejaVu Sans Mono", monospace; font-size: 8.1pt; background: var(--surface); border: 1px solid var(--border); padding: 1px 4px; border-radius: 3px; color: var(--text); }
+hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
+.toc-item { display: flex; justify-content: space-between; border-bottom: 1px dotted var(--border); padding: 5px 0; font-size: 9.2pt; color: var(--text); }
+"""
+
+
+def main() -> None:
+    sections: list[str] = []
+
+    # Cover Page (Version 1.0 with inline vector cover illustration)
+    sections.append(
+        """
+        <div class="cover">
+          <div>
+            <span class="pill">Version 1.0 • 2026 Engineering Field Guide • 5 Volumes</span>
+            <h1>GenAI Engineering for Backend &amp; Systems Engineers</h1>
+            <p class="sub">From OS primitives, tokenization, and local tiny models (Ollama smollm2:135m) to Hybrid RAG, MCP servers, coding agent harnesses, Go ADK multi-agent graphs, OpenTelemetry, and the December 2026 open-source vs. hyperscaler landscape.</p>
+          </div>
+          <div style="text-align:center; margin: 14px 0;">
+            <svg viewBox="0 0 640 220" style="width:100%; max-width:520px; height:auto;" role="img" aria-label="GenAI Systems Architecture Illustration">
+              <rect x="16" y="70" width="128" height="78" rx="10" fill="#0f172a" stroke="#10b981" stroke-width="2"/>
+              <text x="80" y="102" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">Agent Harness</text>
+              <text x="80" y="122" text-anchor="middle" fill="#34d399" font-size="10.5">AGENTS.md • SKILL.md</text>
+              <line x1="144" y1="109" x2="188" y2="109" stroke="#10b981" stroke-width="2"/>
+              <rect x="192" y="20" width="150" height="58" rx="9" fill="#0f172a" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="267" y="45" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">Search Docs (RAG)</text>
+              <text x="267" y="63" text-anchor="middle" fill="#7dd3fc" font-size="10">BM25 + Embeddings + RRF</text>
+              <rect x="192" y="92" width="150" height="58" rx="9" fill="#0f172a" stroke="#a78bfa" stroke-width="1.8"/>
+              <text x="267" y="117" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">MCP Server (Go)</text>
+              <text x="267" y="135" text-anchor="middle" fill="#c4b5fd" font-size="10">JSON-RPC 2.0 • HMAC</text>
+              <rect x="192" y="164" width="150" height="44" rx="9" fill="#0f172a" stroke="#f59e0b" stroke-width="1.8"/>
+              <text x="267" y="191" text-anchor="middle" fill="#fde68a" font-size="11.5" font-weight="600">Evals &amp; OTel Traces</text>
+              <line x1="342" y1="49" x2="404" y2="92" stroke="#64748b" stroke-width="1.6"/>
+              <line x1="342" y1="121" x2="404" y2="112" stroke="#64748b" stroke-width="1.6"/>
+              <line x1="342" y1="186" x2="404" y2="132" stroke="#64748b" stroke-width="1.6"/>
+              <rect x="408" y="60" width="210" height="98" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="2.2"/>
+              <text x="513" y="96" text-anchor="middle" fill="#ecfdf5" font-size="14" font-weight="700">Reasoning &amp; SLMs</text>
+              <text x="513" y="118" text-anchor="middle" fill="#a7f3d0" font-size="11">gemini-3.5-flash • gemma-4</text>
+              <text x="513" y="138" text-anchor="middle" fill="#6ee7b7" font-size="10.5">Ollama smollm2:135m (local)</text>
+            </svg>
+          </div>
+          <div class="cover-box">
+            <strong>WHAT THIS BOOK COVERS</strong><br/>
+            Every production GenAI system maps directly to distributed systems primitives you already know:
+            stateless reasoning CPUs, bounded RAM context windows, search indexes before answering (RAG),
+            JSON-RPC 2.0 syscalls (MCP), HMAC code-level guardrails, and OpenTelemetry tracing.
+          </div>
+          <div class="meta-grid">
+            <div><strong>Author &amp; Curator</strong><br/>Ramu Mangalarapu</div>
+            <div><strong>Edition</strong><br/>Version 1.0 (December 2026) • CC BY-NC-SA 4.0</div>
+          </div>
+        </div>
+        """
+    )
+
+    # About & Disclaimer
+    sections.append(
+        """
+        <div class="page-break">
+          <h1>About This Guide &amp; Safe Use Notice</h1>
+          <p>Written for backend, platform, SRE, and full-stack developers who already understand HTTP/gRPC, SQL indexes, concurrency, and Linux processes—and want a clear, hype-free path into production GenAI engineering using official Google SDKs, Go, Python, and local open-weight models.</p>
+          <div class="callout callout-note">
+            <div class="callout-label">NOTE</div>
+            <div class="callout-body">All code snippets are grounded in the working multi-repo workspace (<code>svc-rag-python/</code>, <code>svc-mcp-go/</code>, <code>svc-adk-orchestrator-go/</code>, <code>svc-evals-observability-python/</code>, <code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, and <code>ollama-go-guide/</code>).</div>
+          </div>
+          <div class="callout callout-warning">
+            <div class="callout-label">WARNING</div>
+            <div class="callout-body">Always test agent tools, shell allowlists, and MCP server policies inside isolated development environments before connecting them to production clusters or databases.</div>
+          </div>
+          <div class="callout callout-danger">
+            <div class="callout-label">DANGER</div>
+            <div class="callout-body">Never commit real API keys (such as <code>GOOGLE_API_KEY</code>) to source control, and never rely on prompt-only rules to guard mutating production operations.</div>
+          </div>
+          <h2>Table of Contents</h2>
+        """
+        + "\n".join(
+            f'<div class="toc-item"><span><strong>{vnum}</strong> — {vtitle}</span><span>{path.name}</span></div>'
+            for vnum, vtitle, path in VOLUMES
+        )
+        + "</div>"
+    )
+
+    sidebar_links = "".join(
+        f'<a href="#vol-{i}"><strong>{vnum}</strong> — {vtitle}</a>'
+        for i, (vnum, vtitle, _) in enumerate(VOLUMES, start=1)
+    )
+    vol_sections = []
+    for i, (vnum, vtitle, path) in enumerate(VOLUMES, start=1):
+        md = path.read_text(encoding="utf-8")
+        vol_sections.append(
+            f'<div id="vol-{i}" class="vol-banner"><div class="vnum">{vnum}</div><h1>{html.escape(vtitle)}</h1><p>Source: {html.escape(path.name)}</p></div>'
+        )
+        vol_sections.append(md_to_html(md))
+
+    full_html = (
+        "<!doctype html><html class='dark'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>GenAI Engineering for Backend Engineers</title>"
+        '<link rel="preconnect" href="https://fonts.googleapis.com">'
+        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+        '<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">'
+        f"<style>{CSS}</style></head><body>"
+        '<header class="topbar"><div class="brand">GenAI Engineering — 5-Volume Field Guide</div>'
+        '<div class="actions">'
+        '<button class="btn" onclick="document.documentElement.classList.toggle(\'dark\')">Toggle Theme</button>'
+        '<button class="btn btn-primary" onclick="window.print()">Export A4 PDF</button>'
+        '</div></header>'
+        '<div class="layout">'
+        f'<aside class="sidebar"><div class="slabel">Volumes</div>{sidebar_links}</aside>'
+        '<main class="content">'
+        + "\n".join(sections[:2])
+        + "\n".join(vol_sections)
+        + '</main></div>'
+        "<script>function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}</script>"
+        + "</body></html>"
+    )
+    out_html = BOOK_DIR / "GenAI-Engineering-for-Backend-Engineers-A4.html"
+    out_html.write_text(full_html, encoding="utf-8")
+    print(f"Wrote {out_html} ({len(full_html):,} bytes)")
+
+
+if __name__ == "__main__":
+    main()

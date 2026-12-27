@@ -1,0 +1,58 @@
+services:
+  svc-rag-python:
+    build: ./svc-rag-python
+    ports:
+      - "8001:8001"
+    env_file:
+      - .env.example
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  svc-mcp-go:
+    build: ./svc-mcp-go
+    ports:
+      - "8002:8002"
+    environment:
+      - MCP_PORT=8002
+      - MCP_HMAC_SECRET=${MCP_HMAC_SECRET:-dev-local-hmac-secret-change-in-prod}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8002/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  svc-adk-orchestrator-go:
+    build: ./svc-adk-orchestrator-go
+    ports:
+      - "8000:8000"
+    environment:
+      - ORCHESTRATOR_PORT=8000
+      - RAG_SERVICE_URL=http://svc-rag-python:8001
+      - MCP_SERVICE_URL=http://svc-mcp-go:8002
+      - EVALS_SERVICE_URL=http://svc-evals-observability-python:8003
+      - WORKSPACE_ROOT=/workspace
+    volumes:
+      - ./AGENTS.md:/workspace/AGENTS.md:ro
+      - ./CLAUDE.md:/workspace/CLAUDE.md:ro
+      - ./.mcp.json:/workspace/.mcp.json:ro
+      - ./.claude:/workspace/.claude:ro
+    depends_on:
+      - svc-rag-python
+      - svc-mcp-go
+
+  svc-evals-observability-python:
+    build: ./svc-evals-observability-python
+    ports:
+      - "8003:8003"
+    env_file:
+      - .env.example
+
+  web-academy:
+    build: ./web-academy
+    ports:
+      - "5173:80"
+    depends_on:
+      - svc-adk-orchestrator-go

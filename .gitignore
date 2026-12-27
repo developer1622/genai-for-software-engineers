@@ -1,0 +1,27 @@
+# Secrets & local environment
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# Node / Web
+node_modules/
+dist/
+.vite/
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Go binaries / coverage
+bin/
+*.out
+coverage.txt
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/settings.json

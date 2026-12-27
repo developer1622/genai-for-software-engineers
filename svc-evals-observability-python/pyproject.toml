@@ -1,0 +1,24 @@
+[project]
+name = "svc-evals-observability-python"
+version = "0.1.0"
+description = "Golden Evals Harness, Gemini LLM-as-a-Judge & OpenTelemetry Trace Collector"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "google-genai>=1.0.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3.0", "httpx>=0.27.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app", "evals", "telemetry"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

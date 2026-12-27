@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "genai-incident-mcp": {
+      "command": "go",
+      "args": ["run", "./cmd/mcp-server", "--transport=stdio"],
+      "cwd": "./svc-mcp-go",
+      "env": {
+        "MCP_HMAC_SECRET": "dev-local-hmac-secret-change-in-prod"
+      }
+    },
+    "genai-incident-mcp-http": {
+      "url": "http://localhost:8002/mcp",
+      "transport": "streamable-http"
+    }
+  }
+}

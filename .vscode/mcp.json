@@ -1,0 +1,8 @@
+{
+	"servers": {
+		"genai-incident-mcp-http": {
+			"type": "http",
+			"url": "http://localhost:8002/mcp"
+		}
+	}
+}

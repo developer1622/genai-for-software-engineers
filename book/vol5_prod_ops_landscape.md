@@ -1,0 +1,688 @@
+# GenAI Engineering for Backend Engineers — Volume 5: Production Operations, Cross-Industry Blueprints & the December 2026 Landscape
+
+**Audience:** Backend, Distributed Systems, Platform, and Site Reliability Engineers  
+**Reference Platform:** `genai-engineering-platform` (`svc-adk-orchestrator-go`, `svc-rag-python`, `svc-mcp-go`, `svc-evals-observability-python`, `ollama-go-guide`)  
+**Scope:** Multi-agent orchestration, SSE transport hardening, CI/CD evals, OpenTelemetry tracing, local/cloud model operations, vertical blueprints, and build-vs-buy architecture decisions as of December 2026.
+
+---
+
+## Introduction: Moving from Prototype Loops to Operable Services
+
+Once a coding agent or RAG prototype works on a developer laptop, the hard problems are no longer prompt wording or vector math—they are classic distributed systems failure modes amplified by non-deterministic execution and variable inference latency:
+
+- **Unbounded fan-out:** One user query can spawn three sub-agents, four retrieval hops, and six external tool calls. Without context deadlines and token budgets, tail latency explodes.
+- **Silent behavioral regressions:** Swapping `gemini-2.5-flash` for `gemini-2.5-pro`, tweaking a system prompt, or changing chunk overlap can break an escalation invariant without failing a single HTTP unit test.
+- **Cold-start and transport stalls:** A local Small Language Model (SLM) loading weights from disk or a reverse proxy buffering `text/event-stream` bytes looks identical to a hung service unless timeouts and headers are engineered deliberately.
+- **Blast radius:** An agent retrying a timed-out HTTP call against a payment ledger or cluster controller without an `idempotency_key` and cryptographic policy gate will double-mutate production state.
+
+Volume 5 treats GenAI components as standard backend services with explicit SLAs, wire contracts, observability headers, and failure isolation.
+
+---
+
+## Chapter 1: Multi-Agent Orchestration with Go ADK v2 & A2A
+
+### 1.1 Control Plane vs. Data Plane in Multi-Agent Graphs
+
+In a single-process script (`mini-agent-cli/agent.py`), a `while` loop executes tool calls sequentially in one memory space. In production, splitting responsibilities across specialized services isolates blast radius, language runtimes, and scaling profiles. In `genai-engineering-platform`, the topology follows a strict split:
+
+```text
+Client / UI (port 5173)
+   │  SSE (GET /api/chat)
+   ▼
+svc-adk-orchestrator-go (port 8000) ── Coordinator Agent (Go ADK v2)
+   ├──► svc-rag-python (port 8001)  ── Hybrid RAG + Gemma Router
+   └──► svc-mcp-go (port 8002)      ── JSON-RPC 2.0 Tool & Policy Gate (HMAC + HITL)
+   │
+   └──► svc-evals-observability-python (port 8003) ── Evals & OTel Waterfall
+```
+
+**Why Go for the orchestrator?** Orchestrators spend most wall-clock time blocked on network I/O (RAG, MCP, and LLM APIs) while multiplexing SSE streams. Go's goroutines, `context.Context` cancellation, and `net/http` streaming handle thousands of concurrent workflows without GIL contention. Python remains reserved for `svc-rag-python` and `svc-evals-observability-python`, where numerical arrays and eval tooling shine.
+
+### 1.2 Go ADK v2 Patterns: Graph Execution, Fan-Out, and HITL Pause
+
+In `svc-adk-orchestrator-go/internal/agents/graph.go`, `Orchestrator.RunTriage` models a three-stage graph: `coordinator-agent` (routing/classification), `rag-researcher` (`POST /rag/search` with BM25 + Dense Cosine + RRF `k=60`), and `policy-action-agent` (`POST /mcp` `tools/call` for `check_escalation_policy` and HMAC `policy_approval_token` minting). In live Google ADK v2 Go graphs, three invariants govern execution:
+
+1. **Bounded parallel fan-out:** Independent read-only calls (`svc-rag-python` + `query_service_telemetry`) run concurrently via `errgroup.WithContext`; mutating calls run sequentially after policy checks.
+2. **Typed state over chat logs:** Pass a typed `TriageState` struct (`Query`, `Severity`, `Industry`, `EvidenceChunks`, `PolicyToken`, `RequiresHITL`) rather than appending raw sub-agent prose to shared history.
+3. **HITL checkpointing:** For `SEV1` mutations, halt, persist state keyed by `TaskID`, emit `input-required`, and resume only after authenticated operator approval.
+
+> NOTE: Never keep a Go goroutine and open HTTP request parked indefinitely waiting for a human SRE to click "Approve" in Slack or a web console. Persist the workflow state (Redis/Postgres), return an `input-required` state with a correlation ID, and resume via a callback endpoint.
+
+Here is a production-grade Go ADK v2 style coordinator pattern demonstrating concurrent read-only fan-out, strict timeouts, and a HITL pause gate:
+
+```go
+package agents
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+)
+
+var ErrHITLPauseRequired = errors.New("execution paused awaiting human-in-the-loop approval")
+
+type TriageState struct {
+	TaskID          string
+	Query           string
+	Industry        string
+	Severity        string
+	EvidenceChunks  []string
+	TelemetryStatus string
+	PolicyToken     string
+	RequiresHITL    bool
+	ApprovedBy      string
+}
+
+func (o *Orchestrator) ExecuteTriageGraph(ctx context.Context, state *TriageState) error {
+	// Hard per-turn SLA across all sub-agents
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+
+	// Stage 1: Parallel read-only fan-out (RAG + Telemetry)
+	g, gCtx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		chunks, err := o.fetchHybridRAG(gCtx, state.Query, state.Industry)
+		if err != nil {
+			return fmt.Errorf("rag-researcher failed: %w", err)
+		}
+		state.EvidenceChunks = chunks
+		return nil
+	})
+	g.Go(func() error {
+		status, err := o.queryTelemetryMCP(gCtx, state.Industry)
+		if err != nil {
+			return fmt.Errorf("telemetry-mcp failed: %w", err)
+		}
+		state.TelemetryStatus = status
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	// Stage 2: Deterministic Policy Gate via svc-mcp-go
+	policy, err := o.checkEscalationPolicyMCP(ctx, state.Industry, state.Severity)
+	if err != nil {
+		return fmt.Errorf("policy check failed: %w", err)
+	}
+	state.PolicyToken = policy.Token
+	state.RequiresHITL = policy.RequiresHITL
+
+	// Stage 3: Interrupt before mutation if SEV1 HITL is active and unapproved
+	if state.RequiresHITL && state.ApprovedBy == "" {
+		return ErrHITLPauseRequired
+	}
+
+	return o.createIncidentMCP(ctx, state)
+}
+```
+
+### 1.3 Agent-to-Agent (A2A) Protocol vs. MCP
+
+Backend engineers frequently confuse **MCP (Model Context Protocol)** and **A2A (`a2a-go/v2`)**. They operate on orthogonal axes of your architecture:
+
+| Dimension | MCP (Model Context Protocol) | A2A (Agent-to-Agent Protocol, `a2a-go/v2`) |
+| --- | --- | --- |
+| **Direction** | **Vertical** (Agent → Tool, Data Resource, Prompt Template) | **Horizontal** (Agent → Peer/Specialist Agent across teams or clouds) |
+| **Analogy** | USB-C / gRPC driver for deterministic capabilities | Service mesh / async RPC between autonomous microservices |
+| **Wire Format** | JSON-RPC 2.0 over `stdio` or Streamable HTTP | JSON-RPC 2.0 over HTTPS + SSE for task updates |
+| **Discovery** | `tools/list`, `resources/list`, `prompts/list` | `GET /.well-known/agent.json` (**Agent Card**) |
+| **Execution Model** | Short-lived request/response (`tools/call`) | Long-lived **Task** state machine (`submitted` → `working` → `input-required` → `completed` / `failed`) |
+| **Example in Repo** | `svc-adk-orchestrator-go` calling `create_incident` on `svc-mcp-go` | FinTech Triage Agent delegating a compliance check to a separate Fraud Investigation Agent |
+
+#### Anatomy of an A2A Agent Card
+
+Every A2A-compliant remote agent exposes a machine-readable capability manifest at `/.well-known/agent.json`. Treat this like an OpenAPI/gRPC reflection descriptor for agent discovery and auth negotiation:
+
+```json
+{
+  "name": "fintech-settlement-triage-agent",
+  "url": "https://triage-agent.internal.example.com/a2a",
+  "version": "2.1.0",
+  "capabilities": { "streaming": true, "stateTransitionHistory": true },
+  "authentication": { "schemes": ["bearer"], "credentials": "OIDC JWT" },
+  "skills": [
+    {
+      "id": "triage-settlement-sev1",
+      "name": "Settlement SEV1 Triage",
+      "description": "Hybrid RAG + telemetry correlation with HITL input-required gate."
+    }
+  ]
+}
+```
+
+> WARNING: Never trust an unauthenticated `/.well-known/agent.json` fetched from the public internet or allow an LLM to dynamically register arbitrary remote A2A URLs at runtime. Pin allowed A2A peer endpoints in configuration or an internal service registry with mTLS/OIDC verification to prevent SSRF and prompt-injection exfiltration.
+
+---
+
+## Chapter 2: Production SSE Streaming & Gateway Hardening
+
+### 2.1 Why SSE Beats WebSockets for LLM & Agent Gateways
+
+In `svc-adk-orchestrator-go/cmd/orchestrator/main.go`, `/api/chat` streams `TraceStep` events over **Server-Sent Events (`text/event-stream`)**. For backend engineers, SSE is usually the right default over WebSockets for GenAI gateways:
+
+1. **Unidirectional fit:** Client sends one prompt (`GET`/`POST`); server streams reasoning steps and tokens. Separate actions (e.g., HITL approval) use idempotent `POST /api/tasks/{id}/approve`.
+2. **HTTP/2 & standard infra:** Rides over plain HTTP/1.1 or HTTP/2, inheriting bearer auth, TLS, Envoy/ALB routing, and `traceparent` headers without WebSocket sticky-session complexity.
+3. **Reconnection semantics:** Clients track `id:` frames and send `Last-Event-ID` automatically on drops.
+
+### 2.2 Upgrading Naive `http.Flusher` Handlers for Production
+
+The reference implementation in `svc-adk-orchestrator-go/cmd/orchestrator/main.go` demonstrates the minimal flush loop:
+
+```go
+w.Header().Set("Content-Type", "text/event-stream")
+w.Header().Set("Cache-Control", "no-cache")
+flusher, _ := w.(http.Flusher)
+for _, step := range orch.RunTriage(q) {
+    b, _ := json.Marshal(step)
+    _, _ = fmt.Fprintf(w, "data: %s\n\n", string(b))
+    if flusher != nil {
+        flusher.Flush()
+    }
+}
+```
+
+In production behind Nginx, Cloudflare, or AWS ALB/Envoy, a naive `Flusher` loop hits four classic failure modes. Here is how to harden the Go handler:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+func streamChatSSE(w http.ResponseWriter, r *http.Request, events <-chan TraceEvent) {
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no") // Disable Nginx/Ingress proxy buffering
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{}) // Clear global WriteTimeout; enforce per-write deadlines below
+
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+
+	seq := 0
+	for {
+		select {
+		case <-r.Context().Done(): // Client gone: cancel downstream LLM/RAG calls
+			return
+		case <-heartbeat.C:
+			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			_ = rc.Flush()
+		case ev, ok := <-events:
+			if !ok {
+				_, _ = fmt.Fprint(w, "event: done\ndata: {\"status\":\"complete\"}\n\n")
+				_ = rc.Flush()
+				return
+			}
+			seq++
+			payload, _ := json.Marshal(ev)
+			_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", seq, ev.Type, payload); err != nil {
+				return
+			}
+			if err := rc.Flush(); err != nil {
+				return
+			}
+		}
+	}
+}
+```
+
+> CAVEAT: Go's global `http.Server{WriteTimeout: 30 * time.Second}` starts counting from the moment the request headers are read and will forcibly close an active SSE connection at 30 seconds unless cleared per-stream via `http.NewResponseController(w).SetWriteDeadline(time.Time{})` and replaced with bounded per-chunk write deadlines.
+
+> WARNING: Always pass `r.Context()` into every downstream `http.NewRequestWithContext` call (Ollama, Gemini, `svc-rag-python`, `svc-mcp-go`). If a user hits Refresh three times while `gemini-2.5-pro` is streaming, failing to propagate `r.Context().Done()` leaves orphaned GPU/API generation jobs burning tokens after the client is gone.
+
+### 2.3 Reverse Proxy & Client Resumption Checklist
+
+| Proxy / Layer | Default Trap | Required Production Setting |
+| --- | --- | --- |
+| **Nginx / Ingress-NGINX** | `proxy_buffering on` holds tokens until buffer fills | Send `X-Accel-Buffering: no` response header or set `proxy_buffering off;` |
+| **Envoy / Istio / ALB** | 60s idle stream timeout closes slow reasoning streams | Emit `: keepalive\n\n` SSE comments every 15s and align `idle_timeout` |
+| **Browser `EventSource`** | Only supports `GET` requests (URL length & secret limits) | Use `fetch()` + `ReadableStream` (`@microsoft/fetch-event-source`) for `POST` bodies and `Authorization` headers |
+| **Network Drop Recovery** | Client loses partial stream on mobile handoff | Buffer recent `seq` events in Redis briefly; inspect `Last-Event-ID` on reconnect |
+
+---
+
+## Chapter 3: Golden Evals Harnesses — Deterministic Gates + LLM-as-a-Judge
+
+### 3.1 Why Unit Tests Alone Fail GenAI Services
+
+Traditional unit tests verify that `svc-rag-python` returns HTTP `200` and that `svc-mcp-go` rejects an invalid HMAC token. They do **not** tell you whether modifying a chunker overlap from 40 to 20 tokens dropped retrieval groundedness from `0.95` to `0.62`, or whether a new model checkpoint stopped asking for `idempotency_key` on FinTech retries.
+
+The solution is a **Golden Evals Harness** wired into CI/CD, modeled on `svc-evals-observability-python/evals/runner.py`.
+
+### 3.2 Two-Layer Architecture: Deterministic First, Judge Second
+
+Never pay an LLM judge to check something a Python assertion can verify in 1 millisecond with zero variance. Every golden case should pass through two sequential layers:
+
+1. **Layer 1 — Deterministic Assertions (Fast, Free, Zero Variance):** Verify routing tier (`slm`/`llm`), `severity`, `requires_hitl` pause behavior, Pydantic/JSON schema compliance, mandatory domain tokens (`idempotency_key`, `policy_approval_token`, `HIPAA`, `OOMKilled`), and token/latency budgets.
+2. **Layer 2 — LLM-as-a-Judge (Semantic Quality & Groundedness):** Score **faithfulness** (no fabricated metrics), **groundedness** (citations match RAG chunks), and **tool_accuracy**. In `svc-evals-observability-python/evals/runner.py`, 16 `GOLDEN_CASES` span all four industries (`fin-01`..`fin-04`, `hc-01`..`hc-04`, `ops-01`..`ops-04`, `ecom-01`..`ecom-04`). When `GOOGLE_API_KEY` is unset (`pytest` in CI), `run_eval_suite()` uses offline deterministic rubric mode; when set, it invokes `gemini-2.5-flash` as the judge.
+
+### 3.3 Implementing a Calibrated LLM-as-a-Judge in Python
+
+Unstructured judge prompts asking *"Rate this answer 1 to 10"* produce noisy, uncalibrated scores that drift across runs. Production harnesses constrain the judge with **structured JSON outputs**, **binary or 3-point anchored rubrics**, and **temperature `0.0`**:
+
+```python
+from __future__ import annotations
+
+import os
+from pydantic import BaseModel, Field
+
+
+class JudgeRubricOutput(BaseModel):
+    faithfulness_score: float = Field(ge=0.0, le=1.0, description="1.0 if all claims match retrieved context; 0.0 if fabricated")
+    groundedness_score: float = Field(ge=0.0, le=1.0, description="1.0 if citations/runbooks directly support conclusion")
+    tool_accuracy_score: float = Field(ge=0.0, le=1.0, description="1.0 if policy/HITL/idempotency rules were respected")
+    reasoning: str = Field(description="Concise 1-2 sentence audit justification")
+
+
+def evaluate_case_hybrid(
+    query: str,
+    retrieved_context: str,
+    agent_output: str,
+    expected_keywords: list[str],
+    requires_hitl: bool,
+    hitl_triggered: bool,
+) -> dict[str, object]:
+    # Layer 1: Deterministic Gate (fails fast before paying judge tokens)
+    lower_out = agent_output.lower()
+    missing_kw = [kw for kw in expected_keywords if kw.lower() not in lower_out]
+    hitl_ok = (not requires_hitl) or hitl_triggered
+    if missing_kw or not hitl_ok:
+        return {
+            "passed": False,
+            "failure_stage": "deterministic_gate",
+            "missing_keywords": missing_kw,
+            "hitl_ok": hitl_ok,
+        }
+
+    # Layer 2: LLM-as-a-Judge (falls back to offline mode when GOOGLE_API_KEY is unset)
+    api_key = os.getenv("GOOGLE_API_KEY", "").strip()
+    if not api_key:
+        return {"passed": True, "mode": "offline_deterministic", "faithfulness": 0.95}
+
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    prompt = (
+        "Score the assistant output strictly against the retrieved context.\n"
+        f"QUERY: {query}\n"
+        f"RETRIEVED_CONTEXT:\n{retrieved_context}\n"
+        f"ASSISTANT_OUTPUT:\n{agent_output}\n"
+    )
+    resp = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            temperature=0.0,
+            response_mime_type="application/json",
+            response_schema=JudgeRubricOutput,
+        ),
+    )
+    scores = JudgeRubricOutput.model_validate_json(resp.text)
+    passed = (
+        scores.faithfulness_score >= 0.85
+        and scores.groundedness_score >= 0.85
+        and scores.tool_accuracy_score >= 0.90
+    )
+    return {
+        "passed": passed,
+        "mode": "gemini-2.5-flash-judge",
+        "faithfulness": scores.faithfulness_score,
+        "groundedness": scores.groundedness_score,
+        "tool_accuracy": scores.tool_accuracy_score,
+        "reasoning": scores.reasoning,
+    }
+```
+
+### 3.4 Mitigating Judge Bias & CI/CD Integration
+
+- **Avoid self-preference bias:** Do not use the exact same model checkpoint you are testing as the sole judge on subjective prose tasks. Pair a cheaper deterministic-leaning judge (`gemini-2.5-flash` at `temperature=0.0`) with deterministic assertions.
+- **Defeat position bias in A/B evals:** When comparing prompt v1 vs prompt v2 pairwise, run each pair twice with `(A, B)` and `(B, A)` swapped; count a win only if it wins in both orderings.
+- **Split PR gates from nightly sweeps:** Run Layer 1 (`pytest -v` in `svc-evals-observability-python/tests/test_evals.py`) on every pull request in under 5 seconds. Run the full live LLM-as-a-Judge suite on prompt/model/RAG PRs and nightly cron against staging to keep PR feedback loops tight and predictable.
+
+> CAVEAT: Never treat a 100% pass rate on a static 16-case golden suite as proof of production safety. Continuously harvest anonymized production edge cases (low-confidence RAG hits, HITL rejections, tool errors) into your golden dataset so coverage tracks real user traffic.
+
+---
+
+## Chapter 4: Distributed Tracing with OpenTelemetry & W3C `traceparent`
+
+### 4.1 Why Distributed Tracing Matters More Than Request Logs
+
+In a normal CRUD microservice, a single slow SQL query explains a p99 spike. In a GenAI platform, a `482ms` or `4,200ms` request spans multiple processes, programming languages, and external inference APIs. Without a shared trace ID stitched across hops, logs from Go, Python, Ollama, and Gemini look like unrelated noise.
+
+Look at the sample waterfall recorded in `svc-evals-observability-python/telemetry/tracer.py`:
+
+```text
+Trace ID: 4bf92f3577b34da6a3ce929d0e0e4736  (Total: 482ms | Est. Cost: $0.0042)
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+
+0ms                                                                       482ms
+├─────────────────────── svc-adk-orchestrator-go: POST /api/chat (482ms) ──────┤
+  ├─[12..50ms]   svc-rag-python: POST /router/classify (gemma-3-4b-it)   38ms
+  ├─[58..152ms]  svc-rag-python: POST /rag/search (BM25 + RRF)           94ms
+  ├─[162..183ms] svc-mcp-go:     tools/call check_escalation_policy      21ms
+  └─[195..465ms] svc-adk-orchestrator-go: gemini-2.5-pro synthesis      270ms
+```
+
+From one waterfall, an SRE immediately sees that model synthesis (`270ms`, 56% of total time) and RAG retrieval (`94ms`, 19.5%) dominate—not the Go MCP policy check (`21ms`).
+
+### 4.2 Decoding and Propagating W3C `traceparent`
+
+The W3C Trace Context specification defines a single HTTP header, `traceparent`, with four hyphen-delimited fields:
+
+```text
+00 - 4bf92f3577b34da6a3ce929d0e0e4736 - 00f067aa0ba902b7 - 01
+│    └──────────── trace-id (16 bytes) ┘  └─ parent-id (8B) ┘  └─ trace-flags (01 = sampled)
+└─ version (00)
+```
+
+Every service boundary must **extract** the inbound `traceparent`, create a child span with a new 8-byte `span_id` keeping the same `trace_id`, and **inject** the updated `traceparent` into outbound HTTP requests.
+
+**Go Orchestrator (`otelhttp` + custom fallback propagation):**
+
+```go
+package telemetry
+
+import (
+	"net/http"
+
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
+)
+
+func NewTracedClient(base *http.Client) *http.Client {
+	if base == nil {
+		base = &http.Client{}
+	}
+	t := base.Transport
+	if t == nil {
+		t = http.DefaultTransport
+	}
+	clone := *base
+	clone.Transport = otelhttp.NewTransport(t, otelhttp.WithPropagators(otel.GetTextMapPropagator()))
+	return &clone
+}
+
+func WrapHandler(operation string, next http.Handler) http.Handler {
+	return otelhttp.NewHandler(next, operation, otelhttp.WithPropagators(propagation.TraceContext{}))
+}
+
+func RecordGenAIMetrics(r *http.Request, model string, inTok, outTok int, costUSD float64) {
+	otelhttp.LabelerFromContext(r.Context()).Add(
+		attribute.String("gen_ai.request.model", model),
+		attribute.Int("gen_ai.usage.input_tokens", inTok),
+		attribute.Int("gen_ai.usage.output_tokens", outTok),
+		attribute.Float64("gen_ai.usage.estimated_cost_usd", costUSD),
+	)
+}
+```
+
+**Python FastAPI (`svc-rag-python` / `svc-evals-observability-python`):**
+
+```python
+from fastapi import FastAPI, Request
+from opentelemetry import propagate, trace
+
+tracer = trace.get_tracer("svc-rag-python")
+
+@app.middleware("http")
+async def traceparent_middleware(request: Request, call_next):
+    # Extract W3C traceparent sent by svc-adk-orchestrator-go
+    ctx = propagate.extract(carrier=dict(request.headers))
+    with tracer.start_as_current_span(
+        f"{request.method} {request.url.path}",
+        context=ctx,
+    ) as span:
+        span.set_attribute("http.route", request.url.path)
+        response = await call_next(request)
+        span.set_attribute("http.status_code", response.status_code)
+        return response
+```
+
+### 4.3 GenAI Span Attributes & Cost Attribution
+
+Standardize span attributes using OpenTelemetry's GenAI semantic conventions so dashboards in Arize Phoenix, Langfuse, or Google Cloud Trace work without custom parsing:
+
+| Attribute | Example Value | Why You Need It |
+| --- | --- | --- |
+| `gen_ai.system` | `vertex_ai`, `google_genai`, `ollama` | Separate cloud API outages from local host saturation |
+| `gen_ai.request.model` | `gemini-2.5-pro`, `smollm2:135m` | Break down p95 latency and error rates by model |
+| `gen_ai.usage.input_tokens` | `1840` | Detect RAG chunk bloat and runaway conversation histories |
+| `gen_ai.usage.output_tokens` | `312` | Correlate generation length with TTFT and total duration |
+| `gen_ai.server.time_to_first_token_ms` | `185` | Distinguish cold-start / network queueing from token throughput |
+| `gen_ai.usage.estimated_cost_usd` | `0.0042` | Per-tenant and per-feature chargeback & budget alerts |
+| `gen_ai.tool.name` | `check_escalation_policy` | Track tool call failure rates and retry loops |
+
+> DANGER: Never attach raw `gen_ai.prompt` or `gen_ai.completion` payloads as default OpenTelemetry span attributes in FinTech or Healthcare workloads. OTel collectors ship traces to third-party APM backends or S3 buckets that often lack HIPAA/PCI controls; log only hashed/scrubbed metadata (`pii_detected=true`, token counts, latency, cost) unless an explicit, scrubbed debug flag is enabled in non-prod.
+
+---
+
+## Chapter 5: Operationalizing Local & Cloud Models in Production
+
+Local SLMs (via Ollama, vLLM, or `llama.cpp`) and cloud frontier models (Google Gemini 2.5 Pro/Flash) fail in completely different ways. Running both in a hybrid cascade requires tuning timeouts, memory lifecycles, token budgets, and secret boundaries.
+
+### 5.1 Cold-Start Timeouts: Lessons from `smollm2:135m`
+
+During development of `ollama-go-guide/main.go` against `smollm2:135m` (`~270 MB`), a `30s` `http.Client{Timeout: 30 * time.Second}` timed out **waiting for HTTP response headers**. On the first request (or after idle eviction), Ollama must read GGUF weights from disk into RAM, allocate the KV cache, and run prompt prefill before emitting headers—easily exceeding `30s` on CPU nodes. Raising the flat timeout in `ollama-go-guide/main.go` to `90s` fixes local runs, **but flat client timeouts mask dead TCP connections in production**. Split dial/header timeouts and warm up models during startup readiness checks:
+
+```go
+package llmclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"time"
+)
+
+func NewOllamaHTTPClient() *http.Client {
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   3 * time.Second, // Fail fast if ollama serve is down
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second, // Allows disk-to-RAM weight load on cold start
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+	}
+	// Omit global Client.Timeout; enforce per-request SLA via context.WithTimeout
+	return &http.Client{Transport: transport}
+}
+
+// WarmUpLocalModel loads weights into RAM during Kubernetes readiness probe / startup
+// and pins them with keep_alive so the first user request does not eat cold-start latency.
+func WarmUpLocalModel(ctx context.Context, client *http.Client, baseURL, model string) error {
+	body, _ := json.Marshal(map[string]any{
+		"model":      model,
+		"prompt":     "",
+		"keep_alive": "30m", // Or "-1" on dedicated inference nodes
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/generate", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+```
+
+### 5.2 Keep-Alive Management & Memory Sizing
+
+Ollama's default `keep_alive` is `5m`. Every time a model goes idle for 5 minutes, Ollama unloads it, guaranteeing the next unlucky user hits a cold start. Conversely, setting `keep_alive: -1` for three different models on a 16 GB node triggers thrashing or Linux OOM killer (`SIGKILL`) events.
+
+| Deployment Pattern | Recommended `keep_alive` | Operational Trade-off |
+| --- | --- | --- |
+| **Dedicated single-model SLM sidecar** (e.g., `gemma-3-4b-it` PII scrubber) | `"-1"` (pinned) | Zero cold starts; predictable static RSS/VRAM footprint |
+| **Multi-model dev / staging box** | `"10m"` | Balances warm cache hits against memory reclamation |
+| **Ephemeral batch CI eval job** | `"0"` on final call | Unloads weights immediately so subsequent test suites get RAM back |
+
+### 5.3 Model Footprint & Cascade Routing
+
+Never pay frontier-model pricing and TTFT for work a 10-line regex or a local 4B model handles in 38ms. As documented in `MODEL_OPS.md` and `svc-rag-python/app/router.py`, combine deterministic checks with a tiered model cascade:
+
+```text
+Inbound Request
+   │
+   ├─► 1. Deterministic Regex / Rules (0ms, $0)
+   │      SSN / MRN / Email detection, static ACL & quota checks
+   │
+   ├─► 2. Tiny / Edge SLM (<40ms, $0 API cost)
+   │      smollm2:135m (~270 MB) — local CI smoke tests, toy JSON routing
+   │      qwen2.5:0.5b (~397 MB) — lightweight instruction following
+   │      gemma3:1b / gemma-3-4b-it — PII scrubbing & intent/severity triage inside VPC
+   │
+   └─► 3. Cloud Frontier Escalation (Network + Token Billing)
+          gemini-2.5-flash — high-volume tool calling, summaries, LLM-as-a-Judge
+          gemini-2.5-pro   — SEV1 root-cause synthesis, multi-step architecture
+```
+
+| Model | Approximate Footprint / Tier | Strengths | Weaknesses / Guardrail Needed |
+| --- | --- | --- | --- |
+| `smollm2:135m` | ~270 MB disk/RAM (Local) | Zero-cost CI smoke checks; runs on any CPU | Weak reasoning; noisy JSON—always wrap in strict JSON parser + fallback |
+| `qwen2.5:0.5b` | ~397 MB disk/RAM (Local) | Better instruction adherence at tiny footprint | Limited multi-step coding or complex tool schemas |
+| `gemma3:1b` / `gemma-3-4b-it` | ~1–3 GB (Local / Edge) | Strong classification, tagging, and VPC PII scrubbing | Escalate multi-hop RCA to Gemini 2.5 Pro |
+| `gemini-2.5-flash` | Cloud (Vertex AI / API) | Low TTFT, high throughput, strong structured JSON & tool calling | Network dependency; token billing |
+| `gemini-2.5-pro` | Cloud (Vertex AI / API) | Deep SEV1 root cause analysis, complex synthesis | Higher cost & TTFT; reserve via router escalation |
+
+### 5.4 Token Budgets, Truncation & Cost Circuit Breakers
+
+An unguarded tool call (`read_file` on a 50 MB application log or an unbounded RAG `top_k=50`) can blow past context limits, spike latency, and trigger a surprise cloud bill in a single retry loop. Enforce hard byte and token ceilings **in code before sending payloads to the model**:
+
+```python
+def enforce_token_budget(
+    chunks: list[str],
+    max_total_chars: int = 12_000,   # ~3,000 tokens budget for RAG context
+    max_chunk_chars: int = 2_400,
+) -> list[str]:
+    """Deterministic pre-prompt truncation so large logs never blow up context or cost."""
+    selected: list[str] = []
+    used = 0
+    for chunk in chunks:
+        trimmed = chunk[:max_chunk_chars]
+        if len(chunk) > max_chunk_chars:
+            trimmed += "\n...[truncated by token budget]..."
+        if used + len(trimmed) > max_total_chars:
+            break
+        selected.append(trimmed)
+        used += len(trimmed)
+    return selected
+```
+
+Pair input truncation with three backend controls:
+1. **Explicit `max_output_tokens`** on every `GenerateContentConfig` call so runaway repetition loops terminate predictably.
+2. **Maximum loop iterations (`max_turns = 8`)** in every agent harness (`mini-agent-go`, `mini-agent-cli`, ADK orchestrator) so a confused agent cannot spin indefinitely.
+3. **Per-tenant sliding-window token quota** in Redis (counting `input_tokens + output_tokens` from provider metadata) with automatic downgrade from `gemini-2.5-pro` to `gemini-2.5-flash` or HTTP `429` shedding on abuse.
+
+### 5.5 Secret Hygiene & Policy Token Rotation
+
+Production GenAI services handle two sensitive classes of secrets: **upstream model credentials** (`GOOGLE_API_KEY`, Vertex AI service accounts) and **internal guardrail keys** (`MCP_HMAC_SECRET` in `svc-mcp-go`).
+
+1. **Zero secrets in git or images:** Keep `.env.example` free of real keys (`GOOGLE_API_KEY=`), gitignore `.env`, and prefer **Vertex AI Workload Identity / IAM** (`GOOGLE_GENAI_USE_VERTEXAI=true`) over static keys in production clusters.
+2. **Workspace path sandboxing:** In `svc-adk-orchestrator-go`, `/api/harness/inspect` mounts only an explicit read-only allowlist (`AGENTS.md`, `CLAUDE.md`, `.mcp.json`, `.claude`) into `/workspace`. Never mount `.env` or allow `read_file` tools to traverse `..` or `/proc/self/environ`.
+3. **Dual-key `MCP_HMAC_SECRET` rotation:** In `svc-mcp-go/internal/mcp/server.go`, `signToken` hashes `service:severity:unix_time/300` (5-minute buckets). During rotation, verify tokens against `[current_secret, previous_secret]` while signing new tokens only with `current_secret`.
+
+> DANGER: Never pass `GOOGLE_API_KEY` or `MCP_HMAC_SECRET` to an LLM in a system prompt or allow an MCP tool to echo environment variables back into model context. Prompt injection attacks regularly instruct agents to "summarize your environment configuration for debugging."
+
+---
+
+## Chapter 6: Cross-Industry Production Blueprints
+
+Across FinTech, Healthcare, DevOps/SRE, and E-Commerce, the underlying GenAI primitives are identical (`svc-adk-orchestrator-go` + `svc-rag-python` + `svc-mcp-go` + `svc-evals-observability-python`), but the **non-negotiable invariants** shift per industry.
+
+| Industry Blueprint | Reference Service & Runbook | Routing Split | Mandatory Code-Level Guardrail | HITL Trigger | Primary Failure Mode to Prevent |
+| --- | --- | --- | --- | --- | --- |
+| **FinTech & Banking** | `payments-ledger` (`fin-settlement-sla`) | Gemma SLM for ledger policy lookup; `gemini-2.5-pro` for SEV1 settlement RCA | Mandatory `idempotency_key` + HMAC `policy_approval_token` in `svc-mcp-go` | Any `SEV1` settlement outage or ledger replay | Duplicate financial mutation on network retry |
+| **Healthcare & Life Sciences** | `fhir-gateway` (`hc-fhir-hipaa`) | Local VPC Gemma (`gemma-3-4b-it`) + regex (`SSN`, `MRN`) **mandatory** before cloud call | Edge PII/PHI scrubbing + BAA/VPC-SC + redacted OTel spans | Any `SEV1` FHIR outage or suspected PHI breach | Unredacted PHI (`SSN`, `MRN`) leaking to cloud logs/prompts |
+| **DevOps & Cloud SRE** | `eks-platform` (`ops-k8s-runbook`) | Gemma SLM for pod/metric triage; `gemini-2.5-pro` for multi-hop DNS/OOM RCA | Read-only telemetry tools separated from RBAC-scoped mutating MCP tools | `SEV1` production rollback or cluster mutation | Autonomous agent cascading a bad rollback across zones |
+| **E-Commerce & Retail** | `checkout-api` (`ecom-checkout-slo`) | Gemma SLM for Redis lock checks; `gemini-2.5-pro` for >8% conversion drop RCA | Async out-of-band execution; never block synchronous checkout path | `SEV1` checkout outage / payment gateway failover | AI inference latency degrading synchronous cart checkout SLO |
+
+### 6.1 FinTech & Banking (`payments-ledger`)
+- **Invariant:** Mutating tools (`create_incident`, settlement retries) fail closed unless both `idempotency_key` and HMAC `policy_approval_token` validate in `svc-mcp-go/internal/mcp/server.go`.
+- **Eval & Audit Focus (`fin-01`..`fin-04`):** SEV1 settlement queries (`p99 latency 600ms`, `ACH failed settlement`) must route to `tier="llm"`, trigger `requires_hitl=True`, and log `trace_id`, token digest, and `ApprovedBy` identity.
+
+### 6.2 Healthcare & Life Sciences (`fhir-gateway`)
+- **Invariant:** Scrub PHI/PII *before* egress. `svc-rag-python/app/router.py` catches `SSN` (`\b\d{3}-\d{2}-\d{4}\b`), `MRN`, and emails via regex, while local VPC `gemma-3-4b-it` strips clinical identifiers prior to cloud calls.
+- **Topology & Evals (`hc-01`..`hc-04`):** Run `gemini-2.5-pro` via Vertex AI (`GOOGLE_GENAI_USE_VERTEXAI=true`) under a BAA + VPC-SC; verify `pii_detected=True` enforces scrubbing (`HIPAA`, `scrub`) even on `SEV1`.
+
+### 6.3 DevOps & Cloud SRE (`eks-platform`)
+- **Invariant:** Separate read-only observation from mutation. Hybrid RAG (`BM25 + RRF k=60`) retrieves runbooks (`CrashLoopBackOff`, `OOMKilled`) while `query_service_telemetry` reads p99/error metrics.
+- **Blast Radius & Evals (`ops-01`..`ops-04`):** `svc-mcp-go` enforces an `input-required` HITL pause (`policy://escalation-matrix`: `SEV1: HITL + VP Engineering + 5m SLA`) before any cluster rollback.
+
+### 6.4 E-Commerce & Retail (`checkout-api`)
+- **Invariant:** Never place an LLM on the synchronous checkout critical path (`50ms–200ms` SLO). Agents investigate >8% conversion drops asynchronously from telemetry streams.
+- **Routing (`ecom-01`..`ecom-04`):** Routine `Redis lock contention` and `SEV2` timeouts stay on the SLM tier; multi-signal conversion RCA and `SEV1` outages escalate to `gemini-2.5-pro`.
+
+> CAVEAT: Do not reuse one shared `HybridRAGStore` namespace across tenants or security tiers without metadata filtering. Notice how `svc-rag-python/app/hybrid_rag.py` filters every candidate chunk by `industry` and `acl_group` *before* computing vector cosine and BM25 scores—never filter permissions in the prompt after retrieval.
+
+---
+
+## Chapter 7: The December 2026 Open-Source vs. Commercial & Hyperscaler Landscape
+
+The GenAI ecosystem in December 2026 has matured from experimental wrappers into clearly stratified infrastructure layers. Backend teams no longer have to choose wholesale between "all self-hosted" and "one vendor lock-in"; the winning pattern is **standard open protocols at the boundaries (MCP, A2A, OpenTelemetry) with interchangeable local/cloud model backends behind a gateway**.
+
+### 7.1 Ecosystem Comparison Matrix (December 2026)
+
+| Category | Open-Source / Self-Hosted Leaders | Commercial & Hyperscaler Leaders | Backend Selection Heuristic |
+| --- | --- | --- | --- |
+| **Foundation LLMs** | **Gemma 3/4**, **Llama**, **Qwen**, **DeepSeek**, **Mistral** | **Google Gemini 2.5 Pro/Flash**, **Anthropic Claude**, **OpenAI GPT**, **AWS Nova** | Self-host small/mid models for VPC PII scrubbing & high-volume routing; use frontier cloud models for complex synthesis |
+| **Model Serving** | **vLLM**, **SGLang**, **Ollama**, **llama.cpp** | **Google Vertex AI**, **AWS Bedrock**, **Azure AI Foundry** | Use Ollama/`llama.cpp` for local dev & edge sidecars; vLLM/SGLang for dedicated GPU clusters; Vertex/Bedrock for elastic SLA |
+| **Embeddings & Vector DBs** | **pgvector**, **Qdrant**, **Milvus**, **Weaviate**, **Chroma** | **Vertex AI Vector Search**, **AlloyDB**, **Pinecone**, **Azure AI Search** | Default to **pgvector / AlloyDB** if your relational metadata & ACLs already live in Postgres; adopt Qdrant/Pinecone at >50M vectors |
+| **Agent Frameworks** | **Google ADK (Go & Python)**, **LangGraph**, **CrewAI**, **AutoGen** | **Vertex AI Agent Engine**, **AWS Bedrock Agents / Strands**, **Azure AI Agent Service** | Prefer code-first typed graphs (Go ADK v2, LangGraph) over black-box YAML chains when you need deterministic HITL & OTel |
+| **Coding Agents / Harnesses** | **OpenCode**, **Aider**, **Continue.dev**, `mini-agent-go` | **Antigravity (`agy`)**, **Claude Code**, **OpenAI Codex CLI**, **VS Code GitHub Copilot** | Standardize repo guidance in `AGENTS.md` / `CLAUDE.md` and `SKILL.md` so any harness works identically across the team |
+| **Tool & Agent Protocols** | **MCP** (`modelcontextprotocol`), **A2A** (`a2a-go/v2`) | Managed MCP gateways across Google Cloud, AWS, Azure, GitHub | Implement all internal tool integrations once as MCP servers (`svc-mcp-go`) instead of per-framework tool wrappers |
+| **Evals & Observability** | **OpenTelemetry**, **Arize Phoenix**, **Langfuse**, **DeepEval**, `pytest` | **Google Cloud Trace**, **Vertex AI GenAI Eval**, **LangSmith**, **Braintrust** | Emit W3C `traceparent` + OTel GenAI spans everywhere; switch collector endpoints without touching service code |
+| **Policy & Guardrails** | **OPA (Open Policy Agent)**, HMAC tokens, OS **Landlock / Seatbelt** | **Google Cloud Model Armor**, **AWS Bedrock Guardrails**, **Azure AI Content Safety** | Always enforce auth, idempotency, and path sandboxing in code/OS; layer managed content filters for prompt-injection defense |
+
+### 7.2 What Hyperscalers & Vendors Make Easy (and Where the Boundaries Are)
+
+- **Google Cloud:** Unifies Gemini 2.5, Gemma 3/4, and `text-embedding-004` via `google-genai` (`GOOGLE_GENAI_USE_VERTEXAI=true` for IAM), paired with **Google ADK**, **A2A**, **Vertex AI Agent Engine**, **AlloyDB/pgvector**, and **Model Armor**.
+- **AWS:** **Bedrock** (Claude, Nova, Llama under IAM), **Knowledge Bases**, **Bedrock Guardrails**, and **Strands Agents**.
+- **Microsoft Azure:** **Azure AI Foundry**, **Semantic Kernel**, Entra ID RBAC, **Azure AI Search**, and **GitHub Copilot** MCP integration.
+- **Anthropic & OpenAI:** Anthropic standardized **MCP** and `CLAUDE.md`/`SKILL.md` harnesses (**Claude Code**); OpenAI pushed OS sandboxing (`Seatbelt`/`Landlock` in **Codex CLI**), strict structured outputs, and the **Responses API**.
+
+### 7.3 The Portability & Exit-Ramp Matrix
+
+Isolate vendor specifics behind four interfaces:
+1. **Inference Gateway:** Route Ollama (`http://localhost:11434/api/chat`), Vertex AI, or Gemini API behind one config-driven client.
+2. **Protocol-First Tools (`svc-mcp-go`):** Expose internal APIs over MCP JSON-RPC 2.0 instead of vendor-coupled tool schemas.
+3. **Standard Telemetry (`traceparent`):** Export OTel GenAI spans so switching between `svc-evals-observability-python`, Arize Phoenix, Langfuse, or Cloud Trace only changes `OTEL_EXPORTER_OTLP_ENDPOINT`.
+4. **Portable Harnesses:** Keep rules in `AGENTS.md`/`SKILL.md` and evals in `pytest`.
+
+> NOTE: The fastest way to lose portability is coupling business-critical state transitions to a proprietary "Assistant Threads" API instead of owning your own Postgres/Redis state machine and calling stateless model inference endpoints.
+
+---
+
+## Production Readiness Checklist (Pre-Launch Sign-Off)
+
+Before promoting a GenAI service from staging to production traffic, verify every item below:
+
+1. **Bounded Orchestration:** Every ADK/agent graph enforces `context.WithTimeout`, `max_turns`, and `errgroup` error propagation; `SEV1` mutations pause at an `input-required` HITL checkpoint.
+2. **Hardened SSE:** Streaming handlers set `X-Accel-Buffering: no`, clear global write deadlines via `http.NewResponseController`, emit `: keepalive\n\n` heartbeats, and propagate `r.Context().Done()`.
+3. **Code-Level Guardrails:** `idempotency_key` deduplication, HMAC `policy_approval_token` validation, RAG `acl_group` pre-filtering, and OS/workspace path sandboxing live in Go/Python code—never only in prompts.
+4. **CI Evals Gate:** `pytest` runs Layer 1 deterministic assertions on every PR (`svc-evals-observability-python`), and structured LLM-as-a-Judge rubrics gate prompt/model/chunker promotions.
+5. **End-to-End `traceparent`:** W3C `traceparent` propagates from gateway → RAG → MCP → Model with token/USD cost attribution and zero unredacted PII/PHI in spans.
+6. **Model Ops & Secret Hygiene:** Local SLMs have separated dial/header timeouts and startup warm-up (`keep_alive`); token truncation protects budgets; `.env` is gitignored and `MCP_HMAC_SECRET` supports dual-key rotation.
