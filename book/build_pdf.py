@@ -380,6 +380,16 @@ def main() -> None:
           </table>
           <h2>Safe Use Notice</h2>
           <p>Written for backend, platform, SRE, and full-stack developers who already understand HTTP/gRPC, SQL indexes, concurrency, and Linux processes, and want a clear, hype-free path into production GenAI engineering using official Google SDKs, Go, Python, and local open-weight models.</p>
+          <h2>Legal Notice, Disclaimer &amp; Limitation of Liability</h2>
+          <p><strong>Independent personal work.</strong> This guide is an independent, non-commercial educational publication authored and curated by Ramu Mangalarapu strictly in his personal capacity. The views, opinions, architecture sketches, and code examples expressed here are solely the author's own and do <strong>not</strong> represent the views, policies, endorsements, or official documentation of any current, previous, or future employer, client, organization, vendor, open-source foundation, or university.</p>
+          <div class="callout callout-note">
+            <div class="callout-label">NO WARRANTY &amp; NO LIABILITY</div>
+            <div class="callout-body">All text, diagrams, commands, and Go/Python/SQL examples are provided <strong>"AS IS"</strong> without warranty of any kind, express or implied, including fitness for a particular purpose, accuracy, security, or completeness. To the maximum extent permitted by law, neither the author nor any current, previous, or future employer, client, organization, or university shall be held liable for any direct, indirect, incidental, special, consequential, or punitive damages (including outages, data loss, security incidents, cloud billing charges, or financial loss) arising from the use of this guide or its accompanying repositories.</div>
+          </div>
+          <div class="callout callout-caveat">
+            <div class="callout-label">NO CONFIDENTIAL DATA &amp; TRADEMARKS</div>
+            <div class="callout-body">This publication contains zero confidential, proprietary, or trade-secret information belonging to any employer, client, or institution. All product names, cloud services, and model names (including Google, Gemini, Gemma, Vertex AI, Go, Python, Kubernetes, Docker, Ollama, Anthropic, OpenAI, AWS, Microsoft, and Adobe) are trademarks of their respective owners and are used solely for educational identification under nominative fair use. This guide is licensed under <strong>CC BY-NC-SA 4.0</strong> and is not legal, security, or compliance advice.</div>
+          </div>
           <div class="callout callout-note">
             <div class="callout-label">NOTE</div>
             <div class="callout-body">All code snippets are grounded in the working multi-repo workspace (<code>svc-rag-python/</code>, <code>svc-mcp-go/</code>, <code>svc-adk-orchestrator-go/</code>, <code>svc-evals-observability-python/</code>, <code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, and <code>ollama-go-guide/</code>).</div>
