@@ -349,8 +349,21 @@ def main() -> None:
     sections.append(
         """
         <div class="page-break">
-          <h1>About This Guide &amp; Safe Use Notice</h1>
-          <p>Written for backend, platform, SRE, and full-stack developers who already understand HTTP/gRPC, SQL indexes, concurrency, and Linux processes—and want a clear, hype-free path into production GenAI engineering using official Google SDKs, Go, Python, and local open-weight models.</p>
+          <h1>About the Author</h1>
+          <p><strong>Ramu Mangalarapu</strong> — Senior Backend Engineer, Platform Engineering (Golang, Distributed Systems, Kubernetes, Cloud Native, Observability).</p>
+          <p>Ramu has nearly eight years of experience designing, developing, and operating production Go microservices and cloud-native platforms. His work spans distributed systems, Kubernetes, identity and access management, and enterprise observability (OpenTelemetry, Prometheus, Grafana) across UBS, Hewlett Packard Enterprise / OpsRamp, NCR Voyix, and Tata Consultancy Services. He holds the CNCF Kubernetes and Cloud Native Associate (KCNA) certification (2024).</p>
+          <table>
+            <thead><tr><th>Profile</th><th>Link</th></tr></thead>
+            <tbody>
+              <tr><td><strong>GitHub</strong></td><td><a href="https://github.com/developer1622">github.com/developer1622</a></td></tr>
+              <tr><td><strong>LinkedIn</strong></td><td><a href="https://linkedin.com/in/ramu-mangalarapu">linkedin.com/in/ramu-mangalarapu</a></td></tr>
+              <tr><td><strong>Medium</strong></td><td><a href="https://medium.com/@ramu.mangalarapu1622">medium.com/@ramu.mangalarapu1622</a></td></tr>
+              <tr><td><strong>Personal Blog</strong></td><td><a href="https://vishvakosha.com">vishvakosha.com</a></td></tr>
+              <tr><td><strong>DrishtiScope</strong></td><td><a href="https://drishtiscope.com">drishtiscope.com</a></td></tr>
+            </tbody>
+          </table>
+          <h2>Safe Use Notice</h2>
+          <p>Written for backend, platform, SRE, and full-stack developers who already understand HTTP/gRPC, SQL indexes, concurrency, and Linux processes, and want a clear, hype-free path into production GenAI engineering using official Google SDKs, Go, Python, and local open-weight models.</p>
           <div class="callout callout-note">
             <div class="callout-label">NOTE</div>
             <div class="callout-body">All code snippets are grounded in the working multi-repo workspace (<code>svc-rag-python/</code>, <code>svc-mcp-go/</code>, <code>svc-adk-orchestrator-go/</code>, <code>svc-evals-observability-python/</code>, <code>mini-agent-go/</code>, <code>mini-agent-cli/</code>, and <code>ollama-go-guide/</code>).</div>
