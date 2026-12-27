@@ -366,8 +366,18 @@ def main() -> None:
         """
         <div class="page-break">
           <h1>About the Author</h1>
-          <p><strong>Ramu Mangalarapu</strong> — Senior Backend Engineer, Platform Engineering (Golang, Distributed Systems, Kubernetes, Cloud Native, Observability).</p>
-          <p>Ramu has nearly eight years of experience designing, developing, and operating production Go microservices and cloud-native platforms. His work spans distributed systems, Kubernetes, identity and access management, and enterprise observability (OpenTelemetry, Prometheus, Grafana) across UBS, Hewlett Packard Enterprise / OpsRamp, NCR Voyix, and Tata Consultancy Services. He holds the CNCF Kubernetes and Cloud Native Associate (KCNA) certification (2024).</p>
+          <p><strong>Ramu Mangalarapu</strong> — Senior SDE, Platform Engineering (8+ years in IT since Dec 6, 2018). Golang, Kubernetes, Linux internals, observability (OpenTelemetry, Prometheus, Grafana, eBPF), and Agentic AI (Google ADK, MCP, Microsoft Copilot Studio).</p>
+          <p>Over the past eight years across financial services, retail checkout, enterprise cloud, and edge environments, Ramu has designed high-throughput REST/gRPC APIs, IAM systems, custom Kubernetes operators, and cloud-native telemetry pipelines. Currently, he focuses on internal developer platforms, cloud dev environments, and GenAI-assisted SRE triage workflows using the Google ADK Go SDK, Model Context Protocol (MCP), and Microsoft Copilot Studio.</p>
+          <table>
+            <thead><tr><th>Role / Era</th><th>Focus &amp; Highlights</th></tr></thead>
+            <tbody>
+              <tr><td><strong>UBS</strong><br/>(Current)</td><td>Internal Developer Platform (IDP) on Kubernetes with Go microservices, custom operators, TypeScript, Azure Cosmos DB / Event Hub / Redis, LGTM observability, pprof &amp; K6 tuning, and GenAI-assisted SRE triage (Google ADK Go SDK &amp; Microsoft Copilot Studio).</td></tr>
+              <tr><td><strong>HPE / OpsRamp</strong></td><td>Kubernetes-native telemetry, Go REST/gRPC services, Docker/containerization, and enterprise observability workflows.</td></tr>
+              <tr><td><strong>NCR Voyix</strong><br/>(Oct 2021)</td><td>Cloud-native Go IAM microservice supporting 5,000+ auth req/sec across 20+ edge nodes (OAuth 2.0, OIDC, JWT, SAML, RBAC, MQTT, PostgreSQL, Redis, CouchDB, GCP/Helm). Submitted 15+ invention disclosures clearing stage 2 of 3.</td></tr>
+              <tr><td><strong>TCS</strong><br/>(Dec 2018)</td><td>Go REST/gRPC services for leading networking and semiconductor clients, organizational SSO (OAuth 2.0, OIDC, SAML), PostgreSQL, concurrent goroutine log processing, and Docker/Kubernetes deployments.</td></tr>
+            </tbody>
+          </table>
+          <p>Outside work, Ramu writes technical deep dives on Go, Linux, distributed systems, and GenAI on Medium and LinkedIn, holds the CNCF KCNA certification (2024), and builds personal projects including <a href="https://vishvakosha.com">vishvakosha.com</a> and <a href="https://drishtiscope.com">drishtiscope.com</a>.</p>
           <table>
             <thead><tr><th>Profile</th><th>Link</th></tr></thead>
             <tbody>
