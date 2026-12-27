@@ -1,13 +1,13 @@
-# GenAI Engineering for Backend Engineers — Volume 2
+# GenAI Engineering for Backend Engineers: Volume 2
 ## Retrieval-Augmented Generation (RAG), Hybrid Search, and Grounded Systems
 
-> **Scope:** A practical engineering handbook mapping RAG primitives directly to databases, indexes, ACLs, and RPC pipelines—with production code from [`svc-rag-python/`](../svc-rag-python/README.md) and PostgreSQL/`pgvector`.
+> **Scope:** A practical engineering handbook mapping RAG primitives directly to databases, indexes, ACLs, and RPC pipelines, with production code from [`svc-rag-python/`](../svc-rag-python/README.md) and PostgreSQL/`pgvector`.
 
 ---
 
 ## Executive Mental Model
 
-An LLM is a **stateless CPU** with frozen weights and a bounded **L1 cache** (its context window). It has no access to your internal incident runbooks or recent schema changes unless you send them in the request payload—and when facts are missing, it predicts plausible tokens anyway.
+An LLM is a **stateless CPU** with frozen weights and a bounded **L1 cache** (its context window). It has no access to your internal incident runbooks or recent schema changes unless you send them in the request payload, and when facts are missing, it predicts plausible tokens anyway.
 
 **RAG** applies a standard backend pattern: **query an authorized search index first, then pass the matching records to the response formatter.**
 
@@ -46,10 +46,10 @@ READ PATH (/rag/search & /rag/answer)
              Inject [1]..[n] chunks -> Closed-world prompt -> Verify citations
 ```
 
-1. **Step 1 — Chunk & Index:** Split large docs along logical headings into self-contained `DocumentChunk` records, attach `doc_id`, `service`, `industry`, and `acl_group`, compute dense embeddings, and update the lexical index.
-2. **Step 2 — Pre-Filter by ACL:** Restrict the search space to rows the caller is authorized to read *before* running similarity math.
-3. **Step 3 — Retrieve, Fuse & Rerank:** Run dense vector search (synonyms/intent) and BM25 lexical search (exact error codes/keys) in parallel, merge ranks with **Reciprocal Rank Fusion (RRF)**, and rerank the top candidates down to 4–6 chunks.
-4. **Step 4 — Ground & Cite:** Pass only those top chunks into the LLM prompt with `[1]..[n]` labels, require inline citations or explicit abstention, and verify citation bounds in application code.
+1. **Step 1: Chunk & Index:** Split large docs along logical headings into self-contained `DocumentChunk` records, attach `doc_id`, `service`, `industry`, and `acl_group`, compute dense embeddings, and update the lexical index.
+2. **Step 2: Pre-Filter by ACL:** Restrict the search space to rows the caller is authorized to read *before* running similarity math.
+3. **Step 3: Retrieve, Fuse & Rerank:** Run dense vector search (synonyms/intent) and BM25 lexical search (exact error codes/keys) in parallel, merge ranks with **Reciprocal Rank Fusion (RRF)**, and rerank the top candidates down to 4–6 chunks.
+4. **Step 4: Ground & Cite:** Pass only those top chunks into the LLM prompt with `[1]..[n]` labels, require inline citations or explicit abstention, and verify citation bounds in application code.
 
 In [`svc-adk-orchestrator-go/internal/agents/graph.go`](../svc-adk-orchestrator-go/internal/agents/graph.go), the Go orchestrator treats retrieval as an explicit RPC hop: `POST /router/classify` (Gemma intent/PII check) $\rightarrow$ `POST /rag/search` (`svc-rag-python`, port `8001`) $\rightarrow$ `POST /mcp` (`svc-mcp-go`, port `8002`).
 
@@ -157,7 +157,7 @@ def chunk_markdown(
 ### Key Design Choices
 
 - **Heading Fences (`#{1,3}\s+`)**: Prevents two unrelated sections from sharing a chunk.
-- **Paragraph Packing (`max_chars=520`)**: ~100–130 tokens per chunk—tight enough for sharp embeddings, small enough to fit 4–6 hits inside a lean prompt.
+- **Paragraph Packing (`max_chars=520`)**: ~100–130 tokens per chunk, tight enough for sharp embeddings, small enough to fit 4–6 hits inside a lean prompt.
 - **Heading Context Prefix (`f"[{heading}] {buffer}"`)**: When a long section splits into parts 1 and 2, every chunk still carries its section title for both vector and BM25 matching.
 - **Content-Addressed IDs (`sha256(... )[:10]`)**: Deterministic `chunk_id`s enable idempotent upserts and diff-based re-indexing.
 
@@ -448,7 +448,7 @@ LIMIT 20;
 
 > NOTE: **Why `k = 60`?** A tiny `k` (like `k = 1`) creates a steep drop (`1/2 = 0.50` vs `1/6 = 0.17`) where one noisy rank-1 outlier overwhelms everything. `k = 60` flattens the curve (`1/61` vs `1/65`), rewarding consensus across both retrievers. Also notice what happens when a query has **zero** exact lexical matches (a pure paraphrase query): `bm25_ranks` omits or scores those chunks `0.0`, while `vector_ranks` still preserves full recall through `all_ids = set(vector_ranks) | set(bm25_ranks)`.
 
-Wait—look closely at one subtlety in `HybridRAGStore.search()` (`svc-rag-python/app/hybrid_rag.py`): because `bm25_ordered` ranks *all* authorized candidates (even those with `bm25_score == 0.0`), a chunk with `0.0` lexical overlap still receives a tail rank in `bm25_ranks`. In a large PostgreSQL corpus where `lexical_candidates` uses `WHERE content_tsv @@ websearch_to_tsquery(...)` and `LIMIT 40`, zero-match rows are excluded from `lexical_candidates` completely—which is why the SQL CTE uses `FULL OUTER JOIN` and `COALESCE(..., 0.0)` so non-matching lexical rows contribute `0.0` rather than a spurious rank!
+Wait, look closely at one subtlety in `HybridRAGStore.search()` (`svc-rag-python/app/hybrid_rag.py`): because `bm25_ordered` ranks *all* authorized candidates (even those with `bm25_score == 0.0`), a chunk with `0.0` lexical overlap still receives a tail rank in `bm25_ranks`. In a large PostgreSQL corpus where `lexical_candidates` uses `WHERE content_tsv @@ websearch_to_tsquery(...)` and `LIMIT 40`, zero-match rows are excluded from `lexical_candidates` completely, which is why the SQL CTE uses `FULL OUTER JOIN` and `COALESCE(..., 0.0)` so non-matching lexical rows contribute `0.0` rather than a spurious rank!
 
 ---
 
@@ -660,5 +660,5 @@ curl -s http://localhost:8001/rag/search \
 2. **Batch and version embeddings (`text-embedding-004`)**, keeping an offline deterministic fallback for CI tests.
 3. **Start with `pgvector` + `tsvector` in PostgreSQL** for ACID joins and atomic `doc_id` replacement; scale to `AlloyDB` (ScaNN), `Qdrant`, `Milvus`, or `Vertex AI Vector Search` as RAM and QPS dictate.
 4. **Combine dense cosine and BM25 lexical search** via `reciprocal_rank_fusion(k=60)` so exact error codes and semantic paraphrases both rank.
-5. **Enforce `acl_group` pre-filtering in SQL/code** before similarity ranking or reranking—never in system prompts.
+5. **Enforce `acl_group` pre-filtering in SQL/code** before similarity ranking or reranking, never in system prompts.
 6. **Use two-stage retrieval (`30–50` $\rightarrow$ `4–6` reranked chunks)**, require inline `[n]` citations, and return explicit abstentions when grounded evidence is absent.

@@ -1,4 +1,4 @@
-# GenAI Engineering for Backend Engineers — Volume 3: Tools, Function Calling, and the Model Context Protocol (MCP)
+# GenAI Engineering for Backend Engineers: Volume 3: Tools, Function Calling, and the Model Context Protocol (MCP)
 
 **Target Audience:** Backend, Platform, SRE, and Security Engineers  
 **Format:** A4 Technical Reference & Architecture Guide  
@@ -17,7 +17,7 @@ For a backend engineer, one invariant governs everything in this volume:
 > **The Model Never Executes Code.**  
 > An LLM is a stateless token predictor behind an HTTPS API. It cannot open a TCP socket, query Postgres, or invoke a Go function. It emits **structured JSON** asking *your host process* to run a named operation with specific arguments. Your host and backend servers retain 100% of execution authority, network access, and security enforcement.
 
-> NOTE: **Platform grounding:** Every wire trace and Go snippet in this volume comes directly from this repository—`svc-mcp-go/internal/mcp/server.go`, `svc-mcp-go/cmd/mcp-server/main.go`, `svc-mcp-go/internal/mcp/server_test.go`, `svc-adk-orchestrator-go/internal/agents/graph.go`, and `.mcp.json`.
+> NOTE: **Platform grounding:** Every wire trace and Go snippet in this volume comes directly from this repository, `svc-mcp-go/internal/mcp/server.go`, `svc-mcp-go/cmd/mcp-server/main.go`, `svc-mcp-go/internal/mcp/server_test.go`, `svc-adk-orchestrator-go/internal/agents/graph.go`, and `.mcp.json`.
 
 ### Chapter Roadmap
 
@@ -40,13 +40,13 @@ A **Function** is plain Go, Python, or TypeScript code inside your process. It a
 
 ### Layer 2: The Tool (Function + JSON Schema Contract)
 
-A **Tool** is a **Function paired with a machine-readable contract**—`name`, `description`, and JSON Schema `parameters`—injected into the LLM's inference payload. The backend analogy is an **HTTP handler paired with an OpenAPI 3.1 schema**. When the model wants that operation executed, it emits a structured `functionCall` JSON object (`{"name": "query_service_telemetry", "arguments": {"service": "payments-ledger"}}`), which your host process dispatches to Layer 1.
+A **Tool** is a **Function paired with a machine-readable contract**, `name`, `description`, and JSON Schema `parameters`, injected into the LLM's inference payload. The backend analogy is an **HTTP handler paired with an OpenAPI 3.1 schema**. When the model wants that operation executed, it emits a structured `functionCall` JSON object (`{"name": "query_service_telemetry", "arguments": {"service": "payments-ledger"}}`), which your host process dispatches to Layer 1.
 
 ### Layer 3: MCP (The Wire Standard)
 
 With $M$ AI hosts (`agy`, Claude Code, VS Code Copilot, `svc-adk-orchestrator-go`) and $N$ backend systems (PagerDuty, Postgres, Jira, Kubernetes), embedding vendor-specific Layer 2 wrappers inside every host creates an **$M \times N$ integration matrix**.
 
-**MCP (Model Context Protocol)** collapses that matrix to $M + N$—just like **POSIX syscalls**, **LSP**, or **USB-C**—by defining a standard **JSON-RPC 2.0 wire protocol** between an **MCP Client** (in the host) and an **MCP Server** (over `stdio` or Streamable HTTP).
+**MCP (Model Context Protocol)** collapses that matrix to $M + N$, just like **POSIX syscalls**, **LSP**, or **USB-C**, by defining a standard **JSON-RPC 2.0 wire protocol** between an **MCP Client** (in the host) and an **MCP Server** (over `stdio` or Streamable HTTP).
 
 ```text
 BEFORE MCP (M x N Integration Tangle)          WITH MCP (M + N Standard Contract)
@@ -397,7 +397,7 @@ Once the human operator clears the HITL gate, the orchestrator dispatches `creat
 
 ## 4. MCP Transports: `stdio` vs. Streamable HTTP
 
-JSON-RPC 2.0 defines the message envelope, not the byte transport. MCP standardizes two transports—both implemented in `svc-mcp-go/cmd/mcp-server/main.go` and configured in `.mcp.json`:
+JSON-RPC 2.0 defines the message envelope, not the byte transport. MCP standardizes two transports, both implemented in `svc-mcp-go/cmd/mcp-server/main.go` and configured in `.mcp.json`:
 
 ```json
 {
@@ -518,7 +518,7 @@ MCP is not just remote function calling. It separates three primitives by **who 
 +-----------------------------------------------------------------------------+
 ```
 
-### 1. Tools (`tools/list`, `tools/call`) — Model-Controlled
+### 1. Tools (`tools/list`, `tools/call`): Model-Controlled
 
 **Tools** represent executable actions or dynamic queries (`POST` analogy). The model chooses when to invoke them. From `svc-mcp-go/internal/mcp/server.go`:
 
@@ -539,9 +539,9 @@ case "tools/list":
 
 Keep tool responses bounded (truncate huge logs or paginate) and return crisp JSON-RPC errors (`-32010`, `-32011`) so the model can self-correct on the next turn.
 
-### 2. Resources (`resources/list`, `resources/read`) — Application-Controlled
+### 2. Resources (`resources/list`, `resources/read`): Application-Controlled
 
-**Resources** are read-only, URI-addressed data (`GET` analogy). Your **host application**—not the LLM—decides when to read them, how to cache them, and which caller ACLs apply. From `svc-mcp-go/internal/mcp/server.go`:
+**Resources** are read-only, URI-addressed data (`GET` analogy). Your **host application**, not the LLM, decides when to read them, how to cache them, and which caller ACLs apply. From `svc-mcp-go/internal/mcp/server.go`:
 
 ```go
 case "resources/read":
@@ -561,7 +561,7 @@ case "resources/read":
 
 Fetching `policy://escalation-matrix` as a Resource at Turn 0 saves an entire LLM round-trip compared to making the model call a `get_policy` tool.
 
-### 3. Prompts (`prompts/list`, `prompts/get`) — User-Controlled
+### 3. Prompts (`prompts/list`, `prompts/get`): User-Controlled
 
 **Prompts** are parameterized workflow templates surfaced to **human operators** (e.g., `/slash` commands). Keeping them on the MCP server lets the owning SRE team update triage steps once across every connected client. From `svc-mcp-go/internal/mcp/server.go`:
 
@@ -726,7 +726,7 @@ LLM agents trigger duplicate writes far more frequently than standard clients du
 ```
 
 **Production Idempotency Rules:**
-1. **Generate keys deterministically in the host** (e.g., `hash(run_id, step_id, service)`), not via LLM guesswork—otherwise retries generate fresh keys and bypass deduplication.
+1. **Generate keys deterministically in the host** (e.g., `hash(run_id, step_id, service)`), not via LLM guesswork, otherwise retries generate fresh keys and bypass deduplication.
 2. **Hash the request body** alongside the key so replaying an `idempotency_key` with different arguments returns a conflict error (`-32012`) instead of stale data.
 3. **Keep locks off the network:** Never hold an in-process mutex while calling Postgres or downstream webhooks.
 

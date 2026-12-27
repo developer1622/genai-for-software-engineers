@@ -1,4 +1,4 @@
-# GenAI Engineering for Backend Engineers — Volume 5: Production Operations, Cross-Industry Blueprints & the December 2026 Landscape
+# GenAI Engineering for Backend Engineers: Volume 5: Production Operations, Cross-Industry Blueprints & the December 2026 Landscape
 
 **Audience:** Backend, Distributed Systems, Platform, and Site Reliability Engineers  
 **Reference Platform:** `genai-engineering-platform` (`svc-adk-orchestrator-go`, `svc-rag-python`, `svc-mcp-go`, `svc-evals-observability-python`, `ollama-go-guide`)  
@@ -8,7 +8,7 @@
 
 ## Introduction: Moving from Prototype Loops to Operable Services
 
-Once a coding agent or RAG prototype works on a developer laptop, the hard problems are no longer prompt wording or vector math—they are classic distributed systems failure modes amplified by non-deterministic execution and variable inference latency:
+Once a coding agent or RAG prototype works on a developer laptop, the hard problems are no longer prompt wording or vector math, they are classic distributed systems failure modes amplified by non-deterministic execution and variable inference latency:
 
 - **Unbounded fan-out:** One user query can spawn three sub-agents, four retrieval hops, and six external tool calls. Without context deadlines and token budgets, tail latency explodes.
 - **Silent behavioral regressions:** Swapping `gemini-2.5-flash` for `gemini-2.5-pro`, tweaking a system prompt, or changing chunk overlap can break an escalation invariant without failing a single HTTP unit test.
@@ -254,7 +254,7 @@ func streamChatSSE(w http.ResponseWriter, r *http.Request, events <-chan TraceEv
 
 ---
 
-## Chapter 3: Golden Evals Harnesses — Deterministic Gates + LLM-as-a-Judge
+## Chapter 3: Golden Evals Harnesses: Deterministic Gates + LLM-as-a-Judge
 
 ### 3.1 Why Unit Tests Alone Fail GenAI Services
 
@@ -266,8 +266,8 @@ The solution is a **Golden Evals Harness** wired into CI/CD, modeled on `svc-eva
 
 Never pay an LLM judge to check something a Python assertion can verify in 1 millisecond with zero variance. Every golden case should pass through two sequential layers:
 
-1. **Layer 1 — Deterministic Assertions (Fast, Free, Zero Variance):** Verify routing tier (`slm`/`llm`), `severity`, `requires_hitl` pause behavior, Pydantic/JSON schema compliance, mandatory domain tokens (`idempotency_key`, `policy_approval_token`, `HIPAA`, `OOMKilled`), and token/latency budgets.
-2. **Layer 2 — LLM-as-a-Judge (Semantic Quality & Groundedness):** Score **faithfulness** (no fabricated metrics), **groundedness** (citations match RAG chunks), and **tool_accuracy**. In `svc-evals-observability-python/evals/runner.py`, 16 `GOLDEN_CASES` span all four industries (`fin-01`..`fin-04`, `hc-01`..`hc-04`, `ops-01`..`ops-04`, `ecom-01`..`ecom-04`). When `GOOGLE_API_KEY` is unset (`pytest` in CI), `run_eval_suite()` uses offline deterministic rubric mode; when set, it invokes `gemini-2.5-flash` as the judge.
+1. **Layer 1: Deterministic Assertions (Fast, Free, Zero Variance):** Verify routing tier (`slm`/`llm`), `severity`, `requires_hitl` pause behavior, Pydantic/JSON schema compliance, mandatory domain tokens (`idempotency_key`, `policy_approval_token`, `HIPAA`, `OOMKilled`), and token/latency budgets.
+2. **Layer 2: LLM-as-a-Judge (Semantic Quality & Groundedness):** Score **faithfulness** (no fabricated metrics), **groundedness** (citations match RAG chunks), and **tool_accuracy**. In `svc-evals-observability-python/evals/runner.py`, 16 `GOLDEN_CASES` span all four industries (`fin-01`..`fin-04`, `hc-01`..`hc-04`, `ops-01`..`ops-04`, `ecom-01`..`ecom-04`). When `GOOGLE_API_KEY` is unset (`pytest` in CI), `run_eval_suite()` uses offline deterministic rubric mode; when set, it invokes `gemini-2.5-flash` as the judge.
 
 ### 3.3 Implementing a Calibrated LLM-as-a-Judge in Python
 
@@ -377,7 +377,7 @@ traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
   └─[195..465ms] svc-adk-orchestrator-go: gemini-2.5-pro synthesis      270ms
 ```
 
-From one waterfall, an SRE immediately sees that model synthesis (`270ms`, 56% of total time) and RAG retrieval (`94ms`, 19.5%) dominate—not the Go MCP policy check (`21ms`).
+From one waterfall, an SRE immediately sees that model synthesis (`270ms`, 56% of total time) and RAG retrieval (`94ms`, 19.5%) dominate, not the Go MCP policy check (`21ms`).
 
 ### 4.2 Decoding and Propagating W3C `traceparent`
 
@@ -478,7 +478,7 @@ Local SLMs (via Ollama, vLLM, or `llama.cpp`) and cloud frontier models (Google 
 
 ### 5.1 Cold-Start Timeouts: Lessons from `smollm2:135m`
 
-During development of `ollama-go-guide/main.go` against `smollm2:135m` (`~270 MB`), a `30s` `http.Client{Timeout: 30 * time.Second}` timed out **waiting for HTTP response headers**. On the first request (or after idle eviction), Ollama must read GGUF weights from disk into RAM, allocate the KV cache, and run prompt prefill before emitting headers—easily exceeding `30s` on CPU nodes. Raising the flat timeout in `ollama-go-guide/main.go` to `90s` fixes local runs, **but flat client timeouts mask dead TCP connections in production**. Split dial/header timeouts and warm up models during startup readiness checks:
+During development of `ollama-go-guide/main.go` against `smollm2:135m` (`~270 MB`), a `30s` `http.Client{Timeout: 30 * time.Second}` timed out **waiting for HTTP response headers**. On the first request (or after idle eviction), Ollama must read GGUF weights from disk into RAM, allocate the KV cache, and run prompt prefill before emitting headers, easily exceeding `30s` on CPU nodes. Raising the flat timeout in `ollama-go-guide/main.go` to `90s` fixes local runs, **but flat client timeouts mask dead TCP connections in production**. Split dial/header timeouts and warm up models during startup readiness checks:
 
 ```go
 package llmclient
@@ -551,18 +551,18 @@ Inbound Request
    │      SSN / MRN / Email detection, static ACL & quota checks
    │
    ├─► 2. Tiny / Edge SLM (<40ms, $0 API cost)
-   │      smollm2:135m (~270 MB) — local CI smoke tests, toy JSON routing
-   │      qwen2.5:0.5b (~397 MB) — lightweight instruction following
-   │      gemma3:1b / gemma-3-4b-it — PII scrubbing & intent/severity triage inside VPC
+   │      smollm2:135m (~270 MB): local CI smoke tests, toy JSON routing
+   │      qwen2.5:0.5b (~397 MB): lightweight instruction following
+   │      gemma3:1b / gemma-3-4b-it: PII scrubbing & intent/severity triage inside VPC
    │
    └─► 3. Cloud Frontier Escalation (Network + Token Billing)
-          gemini-2.5-flash — high-volume tool calling, summaries, LLM-as-a-Judge
-          gemini-2.5-pro   — SEV1 root-cause synthesis, multi-step architecture
+          gemini-2.5-flash: high-volume tool calling, summaries, LLM-as-a-Judge
+          gemini-2.5-pro  : SEV1 root-cause synthesis, multi-step architecture
 ```
 
 | Model | Approximate Footprint / Tier | Strengths | Weaknesses / Guardrail Needed |
 | --- | --- | --- | --- |
-| `smollm2:135m` | ~270 MB disk/RAM (Local) | Zero-cost CI smoke checks; runs on any CPU | Weak reasoning; noisy JSON—always wrap in strict JSON parser + fallback |
+| `smollm2:135m` | ~270 MB disk/RAM (Local) | Zero-cost CI smoke checks; runs on any CPU | Weak reasoning; noisy JSON, always wrap in strict JSON parser + fallback |
 | `qwen2.5:0.5b` | ~397 MB disk/RAM (Local) | Better instruction adherence at tiny footprint | Limited multi-step coding or complex tool schemas |
 | `gemma3:1b` / `gemma-3-4b-it` | ~1–3 GB (Local / Edge) | Strong classification, tagging, and VPC PII scrubbing | Escalate multi-hop RCA to Gemini 2.5 Pro |
 | `gemini-2.5-flash` | Cloud (Vertex AI / API) | Low TTFT, high throughput, strong structured JSON & tool calling | Network dependency; token billing |
@@ -636,7 +636,7 @@ Across FinTech, Healthcare, DevOps/SRE, and E-Commerce, the underlying GenAI pri
 - **Invariant:** Never place an LLM on the synchronous checkout critical path (`50ms–200ms` SLO). Agents investigate >8% conversion drops asynchronously from telemetry streams.
 - **Routing (`ecom-01`..`ecom-04`):** Routine `Redis lock contention` and `SEV2` timeouts stay on the SLM tier; multi-signal conversion RCA and `SEV1` outages escalate to `gemini-2.5-pro`.
 
-> CAVEAT: Do not reuse one shared `HybridRAGStore` namespace across tenants or security tiers without metadata filtering. Notice how `svc-rag-python/app/hybrid_rag.py` filters every candidate chunk by `industry` and `acl_group` *before* computing vector cosine and BM25 scores—never filter permissions in the prompt after retrieval.
+> CAVEAT: Do not reuse one shared `HybridRAGStore` namespace across tenants or security tiers without metadata filtering. Notice how `svc-rag-python/app/hybrid_rag.py` filters every candidate chunk by `industry` and `acl_group` *before* computing vector cosine and BM25 scores, never filter permissions in the prompt after retrieval.
 
 ---
 
@@ -682,7 +682,7 @@ Before promoting a GenAI service from staging to production traffic, verify ever
 
 1. **Bounded Orchestration:** Every ADK/agent graph enforces `context.WithTimeout`, `max_turns`, and `errgroup` error propagation; `SEV1` mutations pause at an `input-required` HITL checkpoint.
 2. **Hardened SSE:** Streaming handlers set `X-Accel-Buffering: no`, clear global write deadlines via `http.NewResponseController`, emit `: keepalive\n\n` heartbeats, and propagate `r.Context().Done()`.
-3. **Code-Level Guardrails:** `idempotency_key` deduplication, HMAC `policy_approval_token` validation, RAG `acl_group` pre-filtering, and OS/workspace path sandboxing live in Go/Python code—never only in prompts.
+3. **Code-Level Guardrails:** `idempotency_key` deduplication, HMAC `policy_approval_token` validation, RAG `acl_group` pre-filtering, and OS/workspace path sandboxing live in Go/Python code, never only in prompts.
 4. **CI Evals Gate:** `pytest` runs Layer 1 deterministic assertions on every PR (`svc-evals-observability-python`), and structured LLM-as-a-Judge rubrics gate prompt/model/chunker promotions.
 5. **End-to-End `traceparent`:** W3C `traceparent` propagates from gateway → RAG → MCP → Model with token/USD cost attribution and zero unredacted PII/PHI in spans.
 6. **Model Ops & Secret Hygiene:** Local SLMs have separated dial/header timeouts and startup warm-up (`keep_alive`); token truncation protects budgets; `.env` is gitignored and `MCP_HMAC_SECRET` supports dual-key rotation.

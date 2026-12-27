@@ -44,7 +44,7 @@ If you already understand Linux operating systems, CPU caches, virtual memory, a
 | **NVMe Disk / Swap Store** | **Hybrid RAG (BM25 + Vectors)** | Cold, high-capacity external storage paged into the context window on demand via lexical + semantic search and RRF reranking. |
 | **POSIX Syscalls & `ioctl`** | **Tool Calling & MCP (`stdio` / HTTP)** | Typed JSON-RPC 2.0 contracts (`tools/call`, `resources/read`). The model emits a request struct; user-space Go/Python code executes it. |
 | **Kernel Scheduler & Runqueue** | **Agent Harness & Orchestrator** | User-space `while` loop (`mini-agent-cli`, `svc-adk-orchestrator-go`) managing step budgets, retries, concurrency, and memory compaction. |
-| **`Landlock` / `Seatbelt` / `seccomp`** | **Code-Level Guardrails** | Path sandboxes, command allowlists, HMAC policy tokens, and idempotency keys enforced in Go/Python—never inside prompts. |
+| **`Landlock` / `Seatbelt` / `seccomp`** | **Code-Level Guardrails** | Path sandboxes, command allowlists, HMAC policy tokens, and idempotency keys enforced in Go/Python, never inside prompts. |
 | **Hardware Interrupts & `SIGTERM`** | **SSE Streams, `context.WithCancel`, HITL** | Non-blocking token streaming, deadline propagation, and Human-in-the-Loop breakpoints before destructive mutations. |
 
 ### 1.2 Architecture of a Single Agent Turn
@@ -91,11 +91,11 @@ A prompt instruction like *"Never create an incident without checking escalation
 
 ## Chapter 2: Tokenization: The Wire Encoding of Thought
 
-Before a single matrix multiplication runs, your UTF-8 string is converted into a 1D array of 32-bit integers called **token IDs**. Everything weird about LLM behavior—why models struggle to count letters, why minified JSON costs more than English prose, why a trailing space alters completion probabilities—originates in the tokenizer.
+Before a single matrix multiplication runs, your UTF-8 string is converted into a 1D array of 32-bit integers called **token IDs**. Everything weird about LLM behavior, why models struggle to count letters, why minified JSON costs more than English prose, why a trailing space alters completion probabilities, originates in the tokenizer.
 
 ### 2.1 How BPE and SentencePiece Build the Vocabulary
 
-Modern foundation models use subword tokenization—primarily **Byte-Pair Encoding (BPE)** (used in GPT, Qwen, Llama 3+, and byte-level BPE variants) or **SentencePiece Unigram/BPE** (used in Gemma and Gemini model families).
+Modern foundation models use subword tokenization, primarily **Byte-Pair Encoding (BPE)** (used in GPT, Qwen, Llama 3+, and byte-level BPE variants) or **SentencePiece Unigram/BPE** (used in Gemma and Gemini model families).
 
 The training algorithm for BPE is simple greedy compression:
 
@@ -139,7 +139,7 @@ Engineers routinely quote the rule of thumb *"1 token $\approx$ 4 characters in 
 | **UUIDs / Hex Hashes / Base64** | ~1.5 – 2.0 bytes | ~5,500 tokens | High entropy prevents multi-character merges; digits split into 1–3 digit chunks. |
 | **CJK / Emoji / UTF-8 Heavy** | ~1.2 – 2.2 bytes | ~5,000+ tokens | Multi-byte UTF-8 characters may expand to 2–3 byte-fallback tokens each. |
 
-> CAVEAT: **The 4-Char Heuristic Kills Budgets on Stack Traces and UUIDs.** A 16 KB Kubernetes event dump packed with pod hashes (`web-7d9c8f6b4d-x92kp`), timestamps, and escaped JSON can easily exceed 7,500 tokens—nearly double what a naive `len(s) / 4` estimate predicts.
+> CAVEAT: **The 4-Char Heuristic Kills Budgets on Stack Traces and UUIDs.** A 16 KB Kubernetes event dump packed with pod hashes (`web-7d9c8f6b4d-x92kp`), timestamps, and escaped JSON can easily exceed 7,500 tokens, nearly double what a naive `len(s) / 4` estimate predicts.
 
 ### 2.4 Token-Boundary Bugs in Prompt Engineering & RAG
 
@@ -267,13 +267,13 @@ Best quality,             Smallest cache,           Near-MHA quality,
 worst HBM bandwidth.      slight quality drop.      fraction of KV HBM!
 ```
 
-Every generation step must stream **all** past $K$ and $V$ vectors from High Bandwidth Memory (HBM) into GPU SRAM. With MHA, 32 Query heads require 32 separate Key and Value tensors per token. With **Grouped-Query Attention (GQA)**—used across modern models including Gemma 4, Qwen 2.5, and frontier architectures—groups of 4 or 8 Query heads share a single Key/Value head. That cuts KV cache size and KV memory-read traffic by **4x to 8x** with negligible accuracy loss.
+Every generation step must stream **all** past $K$ and $V$ vectors from High Bandwidth Memory (HBM) into GPU SRAM. With MHA, 32 Query heads require 32 separate Key and Value tensors per token. With **Grouped-Query Attention (GQA)**, used across modern models including Gemma 4, Qwen 2.5, and frontier architectures, groups of 4 or 8 Query heads share a single Key/Value head. That cuts KV cache size and KV memory-read traffic by **4x to 8x** with negligible accuracy loss.
 
 > NOTE: **GQA Directly Controls Serving Concurrency.** When evaluating open-weight models for self-hosting (e.g., `gemma-4` or `qwen2.5` on vLLM), always check `num_key_value_heads` in `config.json`, not just total parameter count. A 27B model with `num_key_value_heads=8` supports dramatically higher concurrent batch sizes at 64k context than an older MHA model of half the parameter count.
 
 ### 3.4 The $O(N^2)$ Bottleneck and FlashAttention Tiling
 
-Looking at the equation $\text{softmax}(QK^T / \sqrt{d_k})V$: if sequence length $N = 100{,}000$ tokens, naively materializing the $N \times N$ score matrix per head per layer requires $10^{10}$ floats per head—tens of gigabytes of HBM traffic just for temporary intermediates!
+Looking at the equation $\text{softmax}(QK^T / \sqrt{d_k})V$: if sequence length $N = 100{,}000$ tokens, naively materializing the $N \times N$ score matrix per head per layer requires $10^{10}$ floats per head, tens of gigabytes of HBM traffic just for temporary intermediates!
 
 **FlashAttention** solves this without changing the mathematical output by a single bit. Just as a C/HPC engineer tiles a matrix multiply to fit inside CPU L1/L2 cache, FlashAttention:
 
@@ -289,7 +289,7 @@ Memory usage drops from $O(N^2)$ to **$O(N)$**. However, the **compute complexit
 
 ## Chapter 4: The KV Cache & Prefix Caching: Memory Layout of Inference
 
-If you skip caching Keys and Values during autoregressive generation, generating a 1,000-token response forces the engine to recompute $K$ and $V$ projections for all previous tokens at every single step—turning total decode work into $O(N^2)$ FLOPs.
+If you skip caching Keys and Values during autoregressive generation, generating a 1,000-token response forces the engine to recompute $K$ and $V$ projections for all previous tokens at every single step, turning total decode work into $O(N^2)$ FLOPs.
 
 The **KV Cache** eliminates that redundant projection work. At step $t$:
 
@@ -321,7 +321,7 @@ $$\text{Bytes per token} = 2 \times 46 \times 16 \times 128 \times 2 = 376{,}832
 | **32,768 tokens** | ~11.8 GB | ~188 GB | ~753 GB (Multi-GPU) |
 | **131,072 tokens** | ~47.1 GB | ~753 GB | ~3.01 TB (Cluster) |
 
-Even with a 27B model whose quantized weights fit inside 16–20 GB, **a single 128k-token request demands 47 GB of HBM just for its KV cache**—more than twice the size of the model weights themselves.
+Even with a 27B model whose quantized weights fit inside 16–20 GB, **a single 128k-token request demands 47 GB of HBM just for its KV cache**, more than twice the size of the model weights themselves.
 
 ### 4.2 PagedAttention: Virtual Memory for HBM
 
@@ -391,7 +391,7 @@ That is why batching helps throughput so dramatically during decode: reading the
 
 Production serving engines (vLLM, SGLang, Vertex AI serving stacks) rely on two scheduling techniques that mirror OS preemptive multitasking:
 
-1. **Continuous (Iteration-Level) Batching:** Instead of waiting for every request in a batch of 32 to hit `EOS` (static batching—where a 20-token reply waits behind a 2,000-token essay), the scheduler re-evaluates the batch on **every single decode step**. Finished requests exit immediately; waiting requests take their slot on the next tick.
+1. **Continuous (Iteration-Level) Batching:** Instead of waiting for every request in a batch of 32 to hit `EOS` (static batching, where a 20-token reply waits behind a 2,000-token essay), the scheduler re-evaluates the batch on **every single decode step**. Finished requests exit immediately; waiting requests take their slot on the next tick.
 2. **Chunked Prefill:** Without chunking, a newly arrived 64k-token prefill request hogs the Tensor Cores for 1–3 seconds, freezing all currently streaming decode users (a classic head-of-line blocking stall). Chunked prefill slices that 64k prompt into 512- or 2,048-token prefill chunks and interleaves them with active decode steps, keeping p99 Inter-Token Latency smooth.
 
 ### 5.3 Real-World Lesson: Cold-Start Timeouts in Local Inference
@@ -582,7 +582,7 @@ Training uses 16-bit floats (`BF16`, 2 bytes/weight) or 32-bit floats (`FP32`). 
 - **FP8 (1 byte/weight):** Halves memory and doubles memory-bandwidth decode throughput with near-zero quality degradation on modern Hopper/Blackwell GPUs.
 - **INT4 / `Q4_K_M` (~0.55 bytes/weight including block scale headers):** Stores small blocks of 32 weights using a shared FP16 scale factor + 4-bit integers. Cuts a 7B model from 14 GB (FP16) down to ~4.3 GB, fitting inside a standard laptop's RAM.
 
-The trade-off is asymmetric: **quantizing a huge model (e.g., 27B/70B to INT4) preserves far more reasoning capability than running a tiny model (0.5B) at full FP16**, at the same memory footprint. However, once a model drops below 1B parameters (`smollm2:135m`, `qwen2.5:0.5b`), INT4 quantization removes the tiny remaining capacity margin—making structured output validation mandatory in your host code.
+The trade-off is asymmetric: **quantizing a huge model (e.g., 27B/70B to INT4) preserves far more reasoning capability than running a tiny model (0.5B) at full FP16**, at the same memory footprint. However, once a model drops below 1B parameters (`smollm2:135m`, `qwen2.5:0.5b`), INT4 quantization removes the tiny remaining capacity margin, making structured output validation mandatory in your host code.
 
 ### 6.3 Unified Python Client Across Local Ollama and Cloud `google-genai`
 
@@ -699,7 +699,7 @@ def call_ollama_local(
 
 Sending a routine health-check classifier or PII scrubber to `gemini-3.1-pro-preview` is the GenAI equivalent of running `SELECT status FROM health` on a distributed analytical warehouse instead of checking an in-memory map.
 
-**Cascade Routing** solves this by placing progressively stronger—and progressively more expensive—tiers behind deterministic code gates. Each tier handles everything it can **verify** in code, and promotes only the hard tail upward.
+**Cascade Routing** solves this by placing progressively stronger, and progressively more expensive, tiers behind deterministic code gates. Each tier handles everything it can **verify** in code, and promotes only the hard tail upward.
 
 ### 7.1 The 4-Tier Cascade Architecture
 
@@ -747,7 +747,7 @@ Never ask a tiny model *"Are you sure? Reply `unsure` if you might be wrong."* S
 
 Suppose your platform handles **100,000 triage/assistant requests per day**, averaging 3,000 input tokens and 400 output tokens:
 
-- **Naive Architecture (100% Frontier `Pro`):** All 100,000 requests pay frontier rates and frontier TTFT—including trivial "ping", duplicate log classifications, and simple doc lookups.
+- **Naive Architecture (100% Frontier `Pro`):** All 100,000 requests pay frontier rates and frontier TTFT, including trivial "ping", duplicate log classifications, and simple doc lookups.
 - **Cascaded Architecture (20% Tier 0 cache/regex, 45% Tier 1 `gemma-4` / `qwen2.5:0.5b`, 28% Tier 2 `gemini-3.5-flash`, 7% Tier 3 `gemini-3.1-pro-preview`):**
   - **65%** of traffic never touches a commercial cloud token meter.
   - Only **7%** pays frontier reasoning costs.
@@ -1088,10 +1088,10 @@ Before shipping any GenAI service built on these foundations, verify every item 
 1. **Zero Implicit State:** Treat every inference call as stateless; manage session memory, policy checks, and idempotency keys explicitly in your host runtime.
 2. **Conservative Token Accounting:** Never assume `len(text) / 4` for JSON, logs, or hashes; enforce byte-safe and token-bounded limits on every file read and tool output.
 3. **Cache-Aligned Prefixes:** Place immutable system prompts and deterministically sorted tool JSON schemas at offset `0`; push timestamps, trace IDs, and retrieved RAG chunks to the volatile tail.
-4. **Split Network Timeouts:** Separate TCP dial, cold-start header wait (`ResponseHeaderTimeout`), and streaming per-chunk deadlines—never wrap a streaming endpoint in Go's `http.Client.Timeout`.
+4. **Split Network Timeouts:** Separate TCP dial, cold-start header wait (`ResponseHeaderTimeout`), and streaming per-chunk deadlines, never wrap a streaming endpoint in Go's `http.Client.Timeout`.
 5. **Startup Model Warm-Up:** Send a lightweight `keep_alive` warm-up request during Kubernetes readiness probes for local Ollama or self-hosted GPU containers.
 6. **Observability Over TTFT and Decode:** Instrument TTFT, Inter-Token Latency, input/output token counts, and prefix-cache hit rates separately inside OpenTelemetry spans.
 7. **DAG Cascade Routing:** Put deterministic rules and tiny edge models (`smollm2:135m`, `qwen2.5:0.5b`, `gemma-4`) in front of `gemini-3.5-flash` and `gemini-3.1-pro-preview`, escalating strictly on code-verified signals.
-8. **Code-Level Guardrails:** Validate JSON schemas, path boundaries, HMAC policy tokens, and command allowlists in Go/Python—never trust prompt instructions for security.
+8. **Code-Level Guardrails:** Validate JSON schemas, path boundaries, HMAC policy tokens, and command allowlists in Go/Python, never trust prompt instructions for security.
 9. **Atomic History Compaction:** Evict conversation history in complete `(user -> tool_call -> tool_response)` groups so provider message validators never reject orphaned tool frames.
 10. **Pin Models via Environment + Golden Evals:** Keep model identifiers (`gemini-3.5-flash`, `gemini-3.1-pro-preview`, `gemma-4`) configurable via environment variables backed by deterministic regression tests.
