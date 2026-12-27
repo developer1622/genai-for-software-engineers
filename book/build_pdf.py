@@ -50,6 +50,7 @@ def inline_md(text: str) -> str:
     text = html.escape(text)
     text = text.replace('&lt;code class=&quot;formula-inline&quot;&gt;', '<code class="formula-inline">').replace('&lt;/code&gt;', '</code>')
     text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
+    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", text)
     return text

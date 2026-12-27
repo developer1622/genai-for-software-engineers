@@ -135,15 +135,15 @@ hr { border: none; border-top: 1px solid var(--border); margin: 14px 0; }
 <hr />
 <h2>Table of Contents</h2>
 <ul>
-<li>1. [The Backend Engineer&#x27;s Mental Model: OS Primitives Mapped to GenAI](#chapter-1-the-backend-engineers-mental-model-os-primitives-mapped-to-genai)</li>
-<li>2. [Tokenization: The Wire Encoding of Thought](#chapter-2-tokenization-the-wire-encoding-of-thought)</li>
-<li>3. [Attention Mechanics: Soft Hash Tables &amp; Bandwidth Physics](#chapter-3-attention-mechanics-soft-hash-tables--bandwidth-physics)</li>
-<li>4. [The KV Cache &amp; Prefix Caching: Memory Layout of Inference](#chapter-4-the-kv-cache--prefix-caching-memory-layout-of-inference)</li>
-<li>5. [TTFT vs. Throughput: Two-Phase Execution &amp; Cold Starts](#chapter-5-ttft-vs-throughput-two-phase-execution--cold-starts)</li>
-<li>6. [Model Taxonomy &amp; Runtime Profiles: Cloud Frontier to Tiny Edge](#chapter-6-model-taxonomy--runtime-profiles-cloud-frontier-to-tiny-edge)</li>
-<li>7. [Cascade Routing: Cost, Latency, and Reliability Engineering](#chapter-7-cascade-routing-cost-latency-and-reliability-engineering)</li>
-<li>8. [Context Window Budgeting: Managing Working Memory](#chapter-8-context-window-budgeting-managing-working-memory)</li>
-<li>9. [Volume 1 Production Readiness Checklist](#volume-1-production-readiness-checklist)</li>
+<li>1. <a href="#chapter-1-the-backend-engineers-mental-model-os-primitives-mapped-to-genai">The Backend Engineer&#x27;s Mental Model: OS Primitives Mapped to GenAI</a></li>
+<li>2. <a href="#chapter-2-tokenization-the-wire-encoding-of-thought">Tokenization: The Wire Encoding of Thought</a></li>
+<li>3. <a href="#chapter-3-attention-mechanics-soft-hash-tables--bandwidth-physics">Attention Mechanics: Soft Hash Tables &amp; Bandwidth Physics</a></li>
+<li>4. <a href="#chapter-4-the-kv-cache--prefix-caching-memory-layout-of-inference">The KV Cache &amp; Prefix Caching: Memory Layout of Inference</a></li>
+<li>5. <a href="#chapter-5-ttft-vs-throughput-two-phase-execution--cold-starts">TTFT vs. Throughput: Two-Phase Execution &amp; Cold Starts</a></li>
+<li>6. <a href="#chapter-6-model-taxonomy--runtime-profiles-cloud-frontier-to-tiny-edge">Model Taxonomy &amp; Runtime Profiles: Cloud Frontier to Tiny Edge</a></li>
+<li>7. <a href="#chapter-7-cascade-routing-cost-latency-and-reliability-engineering">Cascade Routing: Cost, Latency, and Reliability Engineering</a></li>
+<li>8. <a href="#chapter-8-context-window-budgeting-managing-working-memory">Context Window Budgeting: Managing Working Memory</a></li>
+<li>9. <a href="#volume-1-production-readiness-checklist">Volume 1 Production Readiness Checklist</a></li>
 </ul>
 <hr />
 <h2>Chapter 1: The Backend Engineer&#x27;s Mental Model: OS Primitives Mapped to GenAI</h2>
@@ -1068,7 +1068,7 @@ Offset N (Volatile Tail - Only This Portion Pays Full Prefill Cost)</code></pre>
 <div id="vol-2" class="vol-banner"><div class="vnum">Volume II</div><h1>RAG in Plain English, Hybrid Search &amp; Data Pipelines</h1><p>Source: vol2_rag.md</p></div>
 <h1 class="chapter-break">GenAI Engineering for Backend Engineers: Volume 2</h1>
 <h2>Retrieval-Augmented Generation (RAG), Hybrid Search, and Grounded Systems</h2>
-<blockquote><strong>Scope:</strong> A practical engineering handbook mapping RAG primitives directly to databases, indexes, ACLs, and RPC pipelines, with production code from [<code>svc-rag-python/</code>](../svc-rag-python/README.md) and PostgreSQL/<code>pgvector</code>.</blockquote>
+<blockquote><strong>Scope:</strong> A practical engineering handbook mapping RAG primitives directly to databases, indexes, ACLs, and RPC pipelines, with production code from <a href="../svc-rag-python/README.md"><code>svc-rag-python/</code></a> and PostgreSQL/<code>pgvector</code>.</blockquote>
 <hr />
 <h2>Executive Mental Model</h2>
 <p>An LLM is a <strong>stateless CPU</strong> with frozen weights and a bounded <strong>L1 cache</strong> (its context window). It has no access to your internal incident runbooks or recent schema changes unless you send them in the request payload, and when facts are missing, it predicts plausible tokens anyway.</p>
@@ -1107,7 +1107,7 @@ READ PATH (/rag/search &amp; /rag/answer)
 <li>3. <strong>Step 3: Retrieve, Fuse &amp; Rerank:</strong> Run dense vector search (synonyms/intent) and BM25 lexical search (exact error codes/keys) in parallel, merge ranks with <strong>Reciprocal Rank Fusion (RRF)</strong>, and rerank the top candidates down to 4–6 chunks.</li>
 <li>4. <strong>Step 4: Ground &amp; Cite:</strong> Pass only those top chunks into the LLM prompt with <code>[1]..[n]</code> labels, require inline citations or explicit abstention, and verify citation bounds in application code.</li>
 </ul>
-<p>In [<code>svc-adk-orchestrator-go/internal/agents/graph.go</code>](../svc-adk-orchestrator-go/internal/agents/graph.go), the Go orchestrator treats retrieval as an explicit RPC hop: <code>POST /router/classify</code> (Gemma intent/PII check) <code class="formula-inline">→</code> <code>POST /rag/search</code> (<code>svc-rag-python</code>, port <code>8001</code>) <code class="formula-inline">→</code> <code>POST /mcp</code> (<code>svc-mcp-go</code>, port <code>8002</code>).</p>
+<p>In <a href="../svc-adk-orchestrator-go/internal/agents/graph.go"><code>svc-adk-orchestrator-go/internal/agents/graph.go</code></a>, the Go orchestrator treats retrieval as an explicit RPC hop: <code>POST /router/classify</code> (Gemma intent/PII check) <code class="formula-inline">→</code> <code>POST /rag/search</code> (<code>svc-rag-python</code>, port <code>8001</code>) <code class="formula-inline">→</code> <code>POST /mcp</code> (<code>svc-mcp-go</code>, port <code>8002</code>).</p>
 <blockquote>NOTE: <strong>RAG is a search-engineering problem first, and an LLM problem second.</strong> If retrieval drops a critical threshold or fetches an outdated runbook, no prompt tweak can save the final answer.</blockquote>
 <hr />
 <h2>2. Structure-Aware Chunking</h2>
@@ -1453,7 +1453,7 @@ CORRECT: Pre-Filtering
 
         <span class="syn-kw">if</span> <span class="syn-kw">not</span> candidates:
             <span class="syn-kw">return</span> []</code></pre></div>
-<p>At ingress, <code>svc-rag-python/app/router.py</code> (<code>classify_with_gemma()</code>) also runs regex PII checks (<code>SSN</code>, <code>MRN</code>, email) before escalating to frontier models, and [<code>.claude/skills/incident-triage/SKILL.md</code>](../.claude/skills/incident-triage/SKILL.md) mandates passing the caller&#x27;s <code>acl_group</code> to <code>POST /rag/search</code>. For multi-tenant databases with high selectivity, partition tables by <code>tenant_id</code> or enable Qdrant tenant payload indexes (<code>is_tenant=true</code>) and <code>pgvector</code> iterative scans.</p>
+<p>At ingress, <code>svc-rag-python/app/router.py</code> (<code>classify_with_gemma()</code>) also runs regex PII checks (<code>SSN</code>, <code>MRN</code>, email) before escalating to frontier models, and <a href="../.claude/skills/incident-triage/SKILL.md"><code>.claude/skills/incident-triage/SKILL.md</code></a> mandates passing the caller&#x27;s <code>acl_group</code> to <code>POST /rag/search</code>. For multi-tenant databases with high selectivity, partition tables by <code>tenant_id</code> or enable Qdrant tenant payload indexes (<code>is_tenant=true</code>) and <code>pgvector</code> iterative scans.</p>
 <blockquote>DANGER: <strong>Never enforce ACLs inside a system prompt</strong> (e.g., <em>&quot;Only answer using chunks matching the user&#x27;s role&quot;</em>). Prompt text is not an access control boundary; prompt injection or model drift will leak restricted records. Always derive <code>acl_group</code> from verified auth middleware (JWT/IAM) and filter at the storage query layer.</blockquote>
 <hr />
 <h2>8. Reranking: Two-Stage Precision</h2>
@@ -1563,7 +1563,7 @@ CORRECT: Pre-Filtering
 <li>2. <strong>Abstention Score Floor:</strong> If <code>hits</code> is empty or <code>max(rerank_score) &lt; threshold</code>, skip the LLM call entirely and return <code>&quot;No grounded chunks found.&quot;</code></li>
 <li>3. <strong>Regex Citation Verification:</strong> Validate <code>re.findall(r&quot;\[(\d+)\]&quot;, answer)</code> so every index satisfies <code>1 &lt;= n &lt;= len(hits)</code>. Reject or flag out-of-range fabricated citations.</li>
 </ul>
-<blockquote>NOTE: <strong>Abstention is a feature, not a bug.</strong> During SEV1 triage, fabricating a <code>450ms</code> vs <code>250ms</code> threshold or inventing an on-call handle is far worse than returning <em>&quot;Insufficient grounded evidence.&quot;</em> Track abstention accuracy in [<code>svc-evals-observability-python/</code>](../svc-evals-observability-python/README.md).</blockquote>
+<blockquote>NOTE: <strong>Abstention is a feature, not a bug.</strong> During SEV1 triage, fabricating a <code>450ms</code> vs <code>250ms</code> threshold or inventing an on-call handle is far worse than returning <em>&quot;Insufficient grounded evidence.&quot;</em> Track abstention accuracy in <a href="../svc-evals-observability-python/README.md"><code>svc-evals-observability-python/</code></a>.</blockquote>
 <hr />
 <h2>10. Failure Modes &amp; Troubleshooting Playbook</h2>
 <p>Most RAG bugs return <code>200 OK</code> with plausible wrong answers. Use this playbook during design reviews and incidents:</p>
