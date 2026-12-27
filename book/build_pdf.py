@@ -20,15 +20,23 @@ def clean_math(expr: str) -> str:
     s = expr.strip()
     s = re.sub(r"\\text\{([^}]*)\}", r"\1", s)
     s = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathbf\{([^}]*)\}", r"\1", s)
+    s = re.sub(r"\\mathbb\{R\}", "ℝ", s)
+    s = re.sub(r"\\vec\{([^}]*)\}", r"\1⃗", s)
     s = re.sub(r"\\frac\{([^}]*)\}\{([^}]*)\}", r"(\1) / (\2)", s)
     s = re.sub(r"\\sqrt\{([^}]*)\}", r"sqrt(\1)", s)
     for old, new in [
         (r"\_", "_"),
+        (r"\left", ""),
+        (r"\right", ""),
         (r"\dots", "…"),
         (r"\ldots", "…"),
         (r"\cdots", "⋯"),
         (r"\times", "×"),
         (r"\cdot", "·"),
+        (r"\approx", "≈"),
+        (r"\infty", "∞"),
+        (r"\parallel", "∥"),
         (r"\le", "≤"),
         (r"\ge", "≥"),
         (r"\theta", "θ"),
@@ -57,7 +65,7 @@ def inline_md(text: str) -> str:
 
 
 def highlight_code(code: str, lang: str) -> str:
-    esc = html.escape(code)
+    esc = html.escape(code, quote=False)
     l = lang.lower()
     if l not in ("go", "golang", "python", "py", "bash", "sh", "json", "sql"):
         return esc
@@ -75,8 +83,8 @@ def highlight_code(code: str, lang: str) -> str:
         esc = re.sub(r"#[^\n]*", lambda m: stash(m, "syn-cmt"), esc)
     elif l == "sql":
         esc = re.sub(r"--[^\n]*", lambda m: stash(m, "syn-cmt"), esc)
-    # Strings
-    esc = re.sub(r"&quot;[^&\n]*?&quot;|&#x27;[^&\n]*?&#x27;", lambda m: stash(m, "syn-str"), esc)
+    # Strings (use literal quotes since quote=False avoids &#x27; in code)
+    esc = re.sub(r'"[^"\n]*?"|\'[^\'\n]*?\'', lambda m: stash(m, "syn-str"), esc)
     # Keywords
     if l in ("go", "golang"):
         esc = re.sub(r"\b(package|import|func|type|struct|interface|return|if|else|for|range|switch|case|default|defer|go|var|const|map|chan|select|nil|true|false|err|error|string|int|bool|byte|any)\b", r'<span class="syn-kw">\1</span>', esc)
@@ -426,7 +434,7 @@ def main() -> None:
     for i, (vnum, vtitle, path) in enumerate(VOLUMES, start=1):
         md = path.read_text(encoding="utf-8")
         vol_sections.append(
-            f'<div id="vol-{i}" class="vol-banner reveal"><div class="vnum">{vnum}</div><h1>{html.escape(vtitle)}</h1><p>Source: {html.escape(path.name)}</p></div>'
+            f'<div id="vol-{i}" class="vol-banner reveal"><div class="vnum">{vnum}</div><h1>{html.escape(vtitle)}</h1></div>'
         )
         vol_sections.append(md_to_html(md))
 

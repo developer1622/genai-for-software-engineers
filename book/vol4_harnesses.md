@@ -310,7 +310,7 @@ Turn 2+ (Targeted Retrieval & Tool Execution)
 Let's inspect how each file in the repository participates in this architecture:
 
 1. **`AGENTS.md` (Tool-Agnostic Repo Contract: 20 lines):**
-   Lists the five sub-modules (`web-academy/` `:5173`, `svc-rag-python/` `:8001`, `svc-mcp-go/` `:8002`, `svc-adk-orchestrator-go/` `:8000`, `svc-evals-observability-python/` `:8003`) and four invariants: Google SDKs/models only (`gemini-2.5-pro`, `gemini-2.5-flash`, `gemma-3-4b-it`, `text-embedding-004`), code-level guardrails over prompt-only rules, offline-first degradation when `GOOGLE_API_KEY` is unset, and verification before done (`go test -race ./...`, `pytest`, `npm run build`).
+   Lists the five sub-modules (`web-academy/` `:5173`, `svc-rag-python/` `:8001`, `svc-mcp-go/` `:8002`, `svc-adk-orchestrator-go/` `:8000`, `svc-evals-observability-python/` `:8003`) and four invariants: Google SDKs/models only (`gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemma-4`, `text-embedding-004`), code-level guardrails over prompt-only rules, offline-first degradation when `GOOGLE_API_KEY` is unset, and verification before done (`go test -race ./...`, `pytest`, `npm run build`).
 
 2. **`CLAUDE.md` (Client-Specific Entrypoint: 15 lines):**
    Points to `./AGENTS.md` instead of duplicating it, and adds `Makefile` targets (`make test-all`, `make dev`, `make evals`) plus stack conventions (`uv`, Go `cmd/` + `internal/` layout, Tailwind/`Geist` PDF layout).
@@ -355,7 +355,7 @@ type Harness struct {
 }
 ```
 
-`NewHarness(workspace, model, apiKey)` resolves `workspace` via `filepath.Abs`, defaults `model` to `"gemini-3.5-flash"`, trims `apiKey`, and sets `&http.Client{Timeout: 25 * time.Second}`. Avoiding package globals lets tests run concurrently with `-race`, and the explicit HTTP timeout prevents stalled model connections from leaking goroutines.
+`NewHarness(workspace, model, apiKey)` resolves `workspace` via `filepath.Abs`, defaults `model` to `"gemini-3.5-flash"`, trims `apiKey`, and sets `&http.Client{Timeout: 25 * time.Second}`. Avoiding package globals lets tests run concurrently with `-race`, and the explicit HTTP timeout prevents stalled model connections from leaking goroutines. Because `mini-agent-go` sends a single non-streaming `generateContent` request, a flat `Client.Timeout` is safe here; if you extend the harness to SSE streaming (`streamGenerateContent`), switch to split transport timeouts (`DialContext`, `ResponseHeaderTimeout`, and per-read deadlines; see Vol. 1) so `Client.Timeout` does not kill long-lived streams mid-response.
 
 ### 5.2 Workspace Path Sandboxing (`SafePath`)
 
@@ -386,7 +386,7 @@ if len(b) > maxBytes {
 }
 ```
 
-This 4-line guard prevents a model that opens a 200 MB log file from blowing past the LLM's context window or triggering an OOM/HTTP-413 failure.
+This 4-line guard prevents a model that opens a 200 MB log file from blowing past the LLM's context window or triggering an OOM/HTTP-413 failure. Note that raw byte slicing (`b[:maxBytes]`) in a minimal prototype can bisect a multi-byte UTF-8 sequence; in production, align the cut on a rune boundary with `utf8.RuneStart` or normalize with `strings.ToValidUTF8` (see Vol. 1) so strict JSON serializers never reject the payload with HTTP 400.
 
 `RunShellReadonly(cmd)` illustrates the critical difference between argument-array execution and shell string interpolation:
 
@@ -505,16 +505,16 @@ Before trusting an internal coding agent or autonomous SRE harness in CI or on d
 
 ---
 
-## Chapter 10: Hands-On Labs: Extending `mini-agent-go` With a Read-Only Grep Tool & Token Cap
+## Chapter 8: Hands-On Labs: Extending `mini-agent-go` With a Read-Only Grep Tool & Token Cap
 
 Theory clarifies failure modes, but nothing builds harness intuition faster than modifying the loop yourself. In this chapter, you will extend `mini-agent-go/internal/agent/harness.go` with two production controls:
 
-1. **Lab 10.1:** A symlink-safe, binary-aware, byte-bounded `GrepFiles` tool that replaces brittle `RunShellReadonly("grep ...")` calls.
-2. **Lab 10.2:** A `TokenBudget` tracker and multi-step `for` loop with head+tail observation truncation so `Harness.Run` cannot drift into quadratic cost blowups.
+1. **Lab 8.1:** A symlink-safe, binary-aware, byte-bounded `GrepFiles` tool that replaces brittle `RunShellReadonly("grep ...")` calls.
+2. **Lab 8.2:** A `TokenBudget` tracker and multi-step `for` loop with head+tail observation truncation so `Harness.Run` cannot drift into quadratic cost blowups.
 
 Both extensions preserve the zero-dependency Go 1.24 standard-library constraint in `mini-agent-go/go.mod` and keep `TestRunOfflineDemo` deterministic when `GOOGLE_API_KEY` is unset.
 
-### 10.1 Lab 1: Implementing a Safe Read-Only `GrepFiles` Tool
+### 8.1 Lab 1: Implementing a Safe Read-Only `GrepFiles` Tool
 
 In Chapter 5, you saw that `Harness.SafePath` calls `filepath.Clean(filepath.Join(h.Workspace, rel))` and checks `strings.HasPrefix(target, h.Workspace+string(os.PathSeparator))`. That stops `../../etc/passwd`, but it does not follow symlinks on disk, and it leaves search workloads dependent on spawning an external binary via `RunShellReadonly`.
 
@@ -675,7 +675,7 @@ func TestGrepFilesBlocksSymlinkEscape(t *testing.T) {
 		t.Skipf("symlink creation unsupported: %v", err)
 	}
 
-	h := NewHarness(tmp, "gemini-2.5-flash", "")
+	h := NewHarness(tmp, "gemini-3.5-flash", "")
 	res, err := h.GrepFiles(".", "hunter2")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -695,7 +695,7 @@ func TestGrepFilesCapsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := NewHarness(tmp, "gemini-2.5-flash", "")
+	h := NewHarness(tmp, "gemini-3.5-flash", "")
 	res, err := h.GrepFiles(".", "match line")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -706,7 +706,7 @@ func TestGrepFilesCapsOutput(t *testing.T) {
 }
 ```
 
-### 10.2 Lab 2: Adding a `TokenBudget` Guard and Bounded Loop to `Harness.Run`
+### 8.2 Lab 2: Adding a `TokenBudget` Guard and Bounded Loop to `Harness.Run`
 
 Right now, `mini-agent-go/internal/agent/harness.go` makes a single `generateContent` call with no `tools[]` declaration and no step or token ceiling. Once you convert `Harness.Run` into a real multi-step ReAct loop, every turn resends prior observations. Left unchecked, a model exploring a noisy test failure can exhaust your token quota in seconds.
 
@@ -744,15 +744,29 @@ func (b *TokenBudget) ReserveStep(payloadBytes int) error {
 	return nil
 }
 
-// TruncateObservation preserves the first 40% and last 60% of large tool outputs.
+// TruncateObservation preserves the first 40% and last 60% of large tool outputs
+// on valid UTF-8 rune boundaries (requires "unicode/utf8" and "strings"; see Vol. 1).
 func TruncateObservation(s string, maxBytes int) string {
 	if len(s) <= maxBytes || maxBytes < 64 {
 		return s
 	}
 	head := (maxBytes * 40) / 100
-	tail := maxBytes - head - 40
-	omitted := len(s) - head - tail
-	return fmt.Sprintf("%s\n...[omitted %d bytes]...\n%s", s[:head], omitted, s[len(s)-tail:])
+	for head > 0 && !utf8.RuneStart(s[head]) {
+		head--
+	}
+	tail := max(0, maxBytes-head-40)
+	tailStart := len(s) - tail
+	for tailStart < len(s) && !utf8.RuneStart(s[tailStart]) {
+		tailStart++
+	}
+	if tailStart < head {
+		tailStart = head
+	}
+	omitted := tailStart - head
+	return strings.ToValidUTF8(
+		fmt.Sprintf("%s\n...[omitted %d bytes]...\n%s", s[:head], omitted, s[tailStart:]),
+		"\uFFFD",
+	)
 }
 ```
 
@@ -784,7 +798,7 @@ for {
 
 > CAVEAT: **Do Not Treat `EstimateTokens` as Exact Billing**: Tokenizers pack ASCII English around 4 bytes/token, but dense UUIDs, hex hashes, and non-ASCII UTF-8 strings can drop below 2 bytes/token. Use `EstimateTokens` for pre-flight circuit breaking, and overwrite the running counter with `usageMetadata.promptTokenCount` from the Gemini response whenever available.
 
-### 10.3 Lab Verification Matrix
+### 8.3 Lab Verification Matrix
 
 Run `cd mini-agent-go && go test -race -v ./...` after adding the code above. Every control in this lab maps directly to a concrete harness failure mode:
 
@@ -794,15 +808,15 @@ Run `cd mini-agent-go && go test -race -v ./...` after adding the code above. Ev
 | `os.ModeSymlink` skip in `WalkDir` | Traversal into linked external folders | `d.Type()&os.ModeSymlink != 0` | `TestGrepFilesBlocksSymlinkEscape` |
 | `maxMatches` / `maxOutBytes` | Prompt explosion from broad regex (`.*`) | Counter + `filepath.SkipAll` | `TestGrepFilesCapsOutput` |
 | `TokenBudget.ReserveStep` | Unbounded multi-step `O(N^2)` cost | Pre-flight step and token ceiling | Unit test with `MaxSteps: 2` |
-| `TruncateObservation` | Losing stack-trace tail in 4 KB cap | 40% head + 60% tail byte slicing | Assert tail error text survives |
+| `TruncateObservation` | Losing stack-trace tail in 4 KB cap | 40% head + 60% tail UTF-8-safe slicing | Assert tail error text survives |
 
 ---
 
-## Chapter 11: Production War Stories: Unbounded Agent Loops, Huge Log Reads & Symlink Escapes
+## Chapter 9: Production War Stories: Unbounded Agent Loops, Huge Log Reads & Symlink Escapes
 
 Toy failures throw stack traces; harness failures burn money, kill containers, and leak credentials quietly. The three postmortems below are drawn from real production failure patterns that mirror subtle bugs present in minimal prototypes like `mini-agent-go` and `mini-agent-cli`.
 
-### 11.1 War Story 1: The 4:00 AM Retry Loop That Burned $4,200 in 19 Minutes
+### 9.1 War Story 1: The 4:00 AM Retry Loop That Burned $4,200 in 19 Minutes
 
 **What Happened:** An internal SRE triage bot built on Python `google-genai` Automatic Function Calling (AFC) responded to staging alerts. Its wrapper declared `def run_agent(prompt: str, max_steps: int = 4)` just like `mini-agent-cli/agent.py`, but the developer never passed `max_steps` into `GenerateContentConfig`. When an upstream telemetry API began returning transient `503` errors, the Python tool returned a plain string: `"Error: telemetry service temporarily unavailable, try again."`
 
@@ -856,7 +870,7 @@ def bounded_config(sys_prompt: str, tools: list, max_steps: int = 6) -> types.Ge
 
 > WARNING: **Never Tell an LLM "Try Again" Inside a Tool Error String**: Phrases like `"please retry"` or `"temporarily unavailable"` act as prompt instructions inside `functionResponse`. Return deterministic error codes (`UPSTREAM_503_DO_NOT_RETRY` or `CIRCUIT_OPEN`) and enforce retry backoff in harness code, not inside the model loop.
 
-### 11.2 War Story 2: The 1.8 GB Access Log That OOM-Killed the Harness Pod
+### 9.2 War Story 2: The 1.8 GB Access Log That OOM-Killed the Harness Pod
 
 **What Happened:** Look closely at `ReadFile` in `mini-agent-go/internal/agent/harness.go`:
 
@@ -916,9 +930,9 @@ func ReadFileBounded(target string, maxBytes int64) (string, error) {
 }
 ```
 
-Notice the `!info.Mode().IsRegular()` check too: if a workspace contains a named pipe (FIFO) or `/dev/zero` symlink, `os.ReadFile` blocks indefinitely or loops forever. Rejecting non-regular files prevents both hangs and memory exhaustion.
+Notice the `!info.Mode().IsRegular()` check too: if a workspace contains a named pipe (FIFO) or `/dev/zero` symlink, `os.ReadFile` blocks indefinitely or loops forever. Rejecting non-regular files prevents both hangs and memory exhaustion. (As in Vol. 1, if files may contain multi-byte UTF-8 text, snap `nHead` and the tail start offset to `utf8.RuneStart` boundaries or sanitize with `strings.ToValidUTF8` before marshaling into JSON.)
 
-### 11.3 War Story 3: The Symlink Escape Inside `fixtures/` and Cross-Bucket Secret Egress
+### 9.3 War Story 3: The Symlink Escape Inside `fixtures/` and Cross-Bucket Secret Egress
 
 **What Happened:** A CI coding agent ran on pull requests using a Go harness whose `SafePath` used `filepath.Clean` (lexical cleaning, no symlink resolution) and whose toolset included both Bucket 1 (`read_file`) and Bucket 4 (`search_web`). An untrusted contributor PR added a test fixture symlink:
 
@@ -948,6 +962,14 @@ func ReadFileInRoot(workspace, rel string, maxBytes int64) (string, error) {
 	}
 	defer f.Close()
 
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("refusing to read non-regular file (FIFO, device, or directory)")
+	}
+
 	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
 	return string(buf), err
 }
@@ -955,21 +977,21 @@ func ReadFileInRoot(workspace, rel string, maxBytes int64) (string, error) {
 
 > DANGER: **Lexical Path Checks Alone Are Broken by Design**: `filepath.Clean` and `os.path.normpath` only manipulate strings; they never touch the filesystem. Whenever a workspace can contain untrusted git trees, build outputs, or tar extractions, enforce confinement with `os.OpenRoot` (Go 1.24+), `Path.resolve()` (Python), and kernel sandboxing (`Landlock` / `Seatbelt`).
 
-### 11.4 War Story Summary Matrix
+### 9.4 War Story Summary Matrix
 
 | War Story | Triggering Bug | Measured Impact | Deterministic Fix |
 | --- | --- | --- | --- |
-| **11.1 Retry Loop** | `max_steps` unwired + `"try again"` tool output | 47 calls, $4,200 spend in 19 min | `maximum_remote_calls` + `LoopCircuitBreaker` |
-| **11.2 Huge Log OOM** | `os.ReadFile` before `b[:4000]` truncation | Pod `OOMKilled` (exit 137), crash loop | `Stat()` + `IsRegular()` + head/tail seek read |
-| **11.3 Symlink Escape** | `filepath.Clean` without symlink check + Bucket 4 egress | K8s token read and sent to web search | Go 1.24 `os.OpenRoot` + OS sandbox + egress scrub |
+| **9.1 Retry Loop** | `max_steps` unwired + `"try again"` tool output | 47 calls, $4,200 spend in 19 min | `maximum_remote_calls` + `LoopCircuitBreaker` |
+| **9.2 Huge Log OOM** | `os.ReadFile` before `b[:4000]` truncation | Pod `OOMKilled` (exit 137), crash loop | `Stat()` + `IsRegular()` + head/tail seek read |
+| **9.3 Symlink Escape** | `filepath.Clean` without symlink check + Bucket 4 egress | K8s token read and sent to web search | Go 1.24 `os.OpenRoot` + OS sandbox + egress scrub |
 
 ---
 
-## Chapter 12: FAQ & Team Onboarding Guide for `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`
+## Chapter 10: FAQ & Team Onboarding Guide for `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`
 
 Rolling out coding agents across a 20-engineer backend org fails when every team invents a 400-line prompt file full of stale prose. Treat harness context files like production infrastructure config: small, version-controlled, linted in CI, and strictly separated by load frequency.
 
-### 12.1 30-Day Team Onboarding Roadmap
+### 10.1 30-Day Team Onboarding Roadmap
 
 | Rollout Phase | Primary Artifact | Concrete Deliverable | Exit Gate / CI Check |
 | --- | --- | --- | --- |
@@ -978,7 +1000,7 @@ Rolling out coding agents across a 20-engineer backend org fails when every team
 | **Week 3: Workflows** | `.claude/skills/*/SKILL.md` | 2 to 3 lazy runbooks (e.g., `incident-triage`, `db-migration-check`) | Valid YAML frontmatter (`name`, `description`) checked in CI |
 | **Week 4: Verification** | Golden Evals + Sandbox | Offline harness tests (`go test -race ./...`, `pytest`) + OTel trace budgets | Eval suite passes (`svc-evals-observability-python`) before merging prompt/skill edits |
 
-### 12.2 Where Every Rule Belongs (Decision Table & CI Linter)
+### 10.2 Where Every Rule Belongs (Decision Table & CI Linter)
 
 Use the placement matrix below during code reviews whenever someone asks *"where should I document this?"*:
 
@@ -1021,7 +1043,7 @@ for skill in ROOT.glob(".claude/skills/*/SKILL.md"):
 print("Harness context docs OK")
 ```
 
-### 12.3 Engineering FAQ
+### 10.3 Engineering FAQ
 
 **Q1: Why maintain both `AGENTS.md` and `CLAUDE.md`?**
 `AGENTS.md` is the cross-harness standard read by `agy`, OpenAI Codex CLI, OpenCode, and custom harnesses such as `mini-agent-go` and `mini-agent-cli`. `CLAUDE.md` is read natively by Claude Code. Keep all shared architecture and test rules in `AGENTS.md`, and make `CLAUDE.md` a short pointer (`See [AGENTS.md](./AGENTS.md)...`) plus client-specific shortcuts so rules never drift out of sync.

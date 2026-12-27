@@ -17,7 +17,10 @@
 6. [Model Taxonomy & Runtime Profiles: Cloud Frontier to Tiny Edge](#chapter-6-model-taxonomy--runtime-profiles-cloud-frontier-to-tiny-edge)
 7. [Cascade Routing: Cost, Latency, and Reliability Engineering](#chapter-7-cascade-routing-cost-latency-and-reliability-engineering)
 8. [Context Window Budgeting: Managing Working Memory](#chapter-8-context-window-budgeting-managing-working-memory)
-9. [Volume 1 Production Readiness Checklist](#volume-1-production-readiness-checklist)
+9. [Volume 1 Production Readiness Checklist](#chapter-9-volume-1-production-readiness-checklist)
+10. [Hands-On Exercises & Debugging Labs](#chapter-10-hands-on-exercises--debugging-labs)
+11. [Production War Stories](#chapter-11-production-war-stories)
+12. [FAQ & Interview Questions for Backend Engineers](#chapter-12-faq--interview-questions-for-backend-engineers)
 
 ---
 
@@ -237,14 +240,14 @@ In an autoregressive decoder LLM, token $t$ can inspect tokens $0, 1, \dots, t$,
 ```text
 Causal Attention Matrix (S x S) for Prompt: ["Fix", "the", "p99", "bug"]
 
-              Keys (Attended-To Positions)
-              Fix    the    p99    bug
-           +------+------+------+------+
-  Q   Fix  | 1.00 | -inf | -inf | -inf |  <- sees only "Fix"
-  u   the  | 0.31 | 0.69 | -inf | -inf |  <- sees "Fix", "the"
-  e   p99  | 0.12 | 0.08 | 0.80 | -inf |  <- sees "Fix", "the", "p99"
-  s   bug  | 0.18 | 0.05 | 0.52 | 0.25 |  <- sees all 4 tokens
-           +------+------+------+------+
+                   Keys (Attended-To Positions)
+                    Fix    the    p99    bug
+                 +------+------+------+------+
+            Fix  | 1.00 | -inf | -inf | -inf |  <- sees only "Fix"
+  Queries   the  | 0.31 | 0.69 | -inf | -inf |  <- sees "Fix", "the"
+  (Rows)    p99  | 0.12 | 0.08 | 0.80 | -inf |  <- sees "Fix", "the", "p99"
+            bug  | 0.18 | 0.05 | 0.52 | 0.25 |  <- sees all 4 tokens
+                 +------+------+------+------+
 ```
 
 This lower-triangular mask has a huge systems consequence: during **prompt processing (prefill)**, all $S$ prompt tokens are known upfront, so the entire $S \times S$ attention computation executes in **one parallel matrix multiplication**. During **generation (decode)**, only 1 new query vector $q_t$ is produced at a time, so we evaluate only the bottom row of length $t+1$.
@@ -317,11 +320,11 @@ $$\text{Bytes per token} = 2 \times 46 \times 16 \times 128 \times 2 = 376{,}832
 
 | Context Length ($S$) | Single Request KV Cache | 16 Concurrent Requests | 64 Concurrent Requests |
 | --- | --- | --- | --- |
-| **4,096 tokens** | ~1.47 GB | ~23.5 GB | ~94.2 GB |
-| **32,768 tokens** | ~11.8 GB | ~188 GB | ~753 GB (Multi-GPU) |
-| **131,072 tokens** | ~47.1 GB | ~753 GB | ~3.01 TB (Cluster) |
+| **4,096 tokens** | 1.44 GiB | 23.00 GiB | 92.00 GiB |
+| **32,768 tokens** | 11.50 GiB | 184.00 GiB | 736.00 GiB (Multi-GPU) |
+| **131,072 tokens** | 46.00 GiB | 736.00 GiB | 2.88 TiB (Cluster) |
 
-Even with a 27B model whose quantized weights fit inside 16–20 GB, **a single 128k-token request demands 47 GB of HBM just for its KV cache**, more than twice the size of the model weights themselves.
+Even with a 27B model whose quantized weights fit inside 16–20 GiB, **a single 128k-token request demands 46.00 GiB of HBM just for its KV cache**, more than twice the size of the model weights themselves.
 
 ### 4.2 PagedAttention: Virtual Memory for HBM
 
@@ -1008,13 +1011,22 @@ class ContextBudgeter:
     def sanitize_tool_output(self, raw_output: str) -> str:
         return truncate_head_tail(raw_output, self.tool_output_char_cap)
 
-    def select_rag_chunks(self, ranked_chunks: list[str]) -> list[str]:
-        """Pack highest-ranked RAG chunks up to rag_budget_tokens without splitting chunks."""
+    def select_rag_chunks(
+        self,
+        ranked_chunks: list[str],
+        max_tokens: int | None = None,
+    ) -> list[str]:
+        """Pack highest-ranked RAG chunks up to budget without splitting chunks."""
+        budget = (
+            self.rag_budget_tokens
+            if max_tokens is None
+            else min(self.rag_budget_tokens, max(0, max_tokens))
+        )
         kept: list[str] = []
         used = 0
         for chunk in ranked_chunks:
             cost = estimate_tokens_fast(chunk, profile="code")
-            if used + cost > self.rag_budget_tokens:
+            if used + cost > budget:
                 break
             kept.append(chunk)
             used += cost
@@ -1039,13 +1051,14 @@ class ContextBudgeter:
                 f"exceeds window ({self.max_window_tokens} tok)"
             )
 
-        rag_kept = self.select_rag_chunks(ranked_rag_chunks)
-        rag_tokens = sum(estimate_tokens_fast(c) for c in rag_kept)
+        remaining_window = self.max_window_tokens - fixed_cost
+        rag_kept = self.select_rag_chunks(ranked_rag_chunks, max_tokens=remaining_window)
+        rag_tokens = sum(estimate_tokens_fast(c, profile="code") for c in rag_kept)
 
         # Remaining dynamic budget for history, capped by history_budget_tokens.
         available_history = min(
             self.history_budget_tokens,
-            self.max_window_tokens - fixed_cost - rag_tokens,
+            remaining_window - rag_tokens,
         )
 
         # Walk backwards from newest TurnGroup so recent evidence always survives.
@@ -1054,7 +1067,7 @@ class ContextBudgeter:
         for grp in reversed(self.groups):
             cost = grp.token_cost()
             if used_history + cost > available_history and not grp.pinned:
-                continue
+                break
             selected_groups.append(grp)
             used_history += cost
         selected_groups.reverse()
@@ -1081,7 +1094,7 @@ class ContextBudgeter:
 
 ---
 
-## Volume 1 Production Readiness Checklist
+## Chapter 9: Volume 1 Production Readiness Checklist
 
 Before shipping any GenAI service built on these foundations, verify every item in code and CI:
 
@@ -1242,16 +1255,16 @@ if __name__ == "__main__":
         print(f"\nContext Window = {ctx} tokens")
         for label, arch, vram, b_elem in configs:
             req_gb, conc = max_concurrent_requests(arch, vram, ctx, kv_dtype_bytes=b_elem)
-            print(f"  {label:<26} | GPU={vram:>4.0f} GB | KV/req={req_gb:>6.3f} GB | Max Concurrency={conc}")
+            print(f"  {label:<26} | GPU={vram:>4.0f} GiB | KV/req={req_gb:>6.3f} GiB | Max Concurrency={conc}")
 ```
 
 | Architecture Profile | GPU VRAM | Context ($S$) | Single-Request KV | Max Safe Concurrency |
 | --- | --- | --- | --- | --- |
-| **Legacy 7B MHA (BF16 KV)** | 24 GB | 4,096 | ~2.08 GB | 3 requests |
-| **Legacy 7B MHA (BF16 KV)** | 24 GB | 32,768 | ~16.64 GB | 0 requests (OOM) |
-| **Modern 27B GQA Q4 (BF16 KV)** | 80 GB | 4,096 | ~1.49 GB | 39 requests |
-| **Modern 27B GQA Q4 (BF16 KV)** | 80 GB | 32,768 | ~11.92 GB | 4 requests |
-| **Modern 27B GQA Q4 (FP8 KV)** | 80 GB | 32,768 | ~5.96 GB | 9 requests |
+| **Legacy 7B MHA (BF16 KV)** | 24 GiB | 4,096 | 2.080 GiB | 3 requests |
+| **Legacy 7B MHA (BF16 KV)** | 24 GiB | 32,768 | 16.640 GiB | 0 requests (OOM) |
+| **Modern 27B GQA Q4 (BF16 KV)** | 80 GiB | 4,096 | 1.495 GiB | 39 requests |
+| **Modern 27B GQA Q4 (BF16 KV)** | 80 GiB | 32,768 | 11.960 GiB | 4 requests |
+| **Modern 27B GQA Q4 (FP8 KV)** | 80 GiB | 32,768 | 5.980 GiB | 9 requests |
 
 > CAVEAT: **Headroom Matters.** Always reserve 2 to 4 GB of HBM for CUDA graphs, PyTorch activation buffers, and NCCL communication buffers in tensor-parallel setups. Filling 99% of HBM with KV blocks leaves zero room for prefill intermediate tensors and causes sudden OOM crashes during bursty traffic.
 

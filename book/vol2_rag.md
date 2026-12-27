@@ -23,7 +23,7 @@ An LLM is a **stateless CPU** with frozen weights and a bounded **L1 cache** (it
 
 ---
 
-## 1. RAG in 4 Plain Steps (Search First, Then Answer)
+## Chapter 1: RAG in 4 Plain Steps (Search First, Then Answer)
 
 Every production RAG system executes four concrete steps across an offline write path and an online read path:
 
@@ -57,7 +57,7 @@ In [`svc-adk-orchestrator-go/internal/agents/graph.go`](../svc-adk-orchestrator-
 
 ---
 
-## 2. Structure-Aware Chunking
+## Chapter 2: Structure-Aware Chunking
 
 Naive fixed-width slicing (`text[i:i+500]`) destroys technical docs: it cuts mid-sentence, detaches `# Headings` from rules, and slices Markdown tables or SQL blocks in half.
 
@@ -172,7 +172,7 @@ def chunk_markdown(
 
 ---
 
-## 3. Embeddings: Text as Queryable `float32[]` Arrays
+## Chapter 3: Embeddings: Text as Queryable `float32[]` Arrays
 
 An **embedding** is a fixed-length float array (`float32[D]`, typically `768` or `1536` dimensions) where semantic similarity maps to geometric proximity. Retrieval replaces `WHERE body = '...'` with **cosine similarity**:
 
@@ -232,7 +232,7 @@ To cut RAM at 10M+ scale, use `halfvec` (`float16`, 2x reduction), Matryoshka di
 
 ---
 
-## 4. Vector Databases: Open Source vs. Hyperscaler Managed
+## Chapter 4: Vector Databases: Open Source vs. Hyperscaler Managed
 
 In-memory linear scans ($O(N \cdot d)$) work up to a few thousand chunks; beyond ~50K chunks, you need an **Approximate Nearest Neighbor (ANN)** index (**HNSW**, **IVFFlat**, or **ScaNN**) trading 1–2% recall for sub-20ms query latency.
 
@@ -310,7 +310,7 @@ COMMIT;
 
 ---
 
-## 5. BM25 Lexical Search: Why Vectors Fail Exact Identifiers
+## Chapter 5: BM25 Lexical Search: Why Vectors Fail Exact Identifiers
 
 Dense embeddings excel at paraphrases (*"slow clearing"* $\rightarrow$ *"settlement latency"*), yet routinely miss exact identifiers engineers actually search for: `OOMKilled`, `SEV1`, `-32011`, `MRN-4821`, `idempotency_key`, or `450ms`. An encoder maps `MRN-4821` and `MRN-9902` to almost the same vector neighborhood.
 
@@ -360,7 +360,7 @@ LIMIT 20;
 
 ---
 
-## 6. Hybrid Search with Reciprocal Rank Fusion (RRF)
+## Chapter 6: Hybrid Search with Reciprocal Rank Fusion (RRF)
 
 Cosine similarity lives in `[-1.0, 1.0]` (typically `0.65–0.88` for hits); BM25 lives in `[0.0, +inf)`. Adding raw scores directly lets BM25 dominate, and per-query min-max scaling breaks on outliers.
 
@@ -452,7 +452,7 @@ Wait, look closely at one subtlety in `HybridRAGStore.search()` (`svc-rag-python
 
 ---
 
-## 7. ACL Pre-Filtering: The Security Boundary
+## Chapter 7: ACL Pre-Filtering: The Security Boundary
 
 Authorization in RAG has one rule: **filter by `acl_group` before top-$k$ retrieval and before reranking.** Post-filtering (`SELECT top 5 -> drop unauthorized rows in app`) fails in two ways:
 
@@ -488,7 +488,7 @@ At ingress, `svc-rag-python/app/router.py` (`classify_with_gemma()`) also runs r
 
 ---
 
-## 8. Reranking: Two-Stage Precision
+## Chapter 8: Reranking: Two-Stage Precision
 
 Bi-encoders score the query and each chunk independently, missing subtle cross-token interactions (*"does NOT trigger SEV1"* vs *"triggers SEV1"*). A **two-stage funnel** preserves sub-50ms latency while boosting top-4 precision:
 
@@ -531,13 +531,13 @@ In `svc-rag-python/app/hybrid_rag.py`, Stage 2 blends the RRF score, exact query
 | **Open Cross-Encoder** (`bge-reranker-v2-m3`) | Joint `(query, chunk)` transformer | `25–80 ms` | Self-hosted VPC GPU inference |
 | **Vertex AI Ranking API / Cohere** | Managed cross-encoder RPC | `40–120 ms` | Managed precision for dense prose |
 
-**Production upgrade note:** In `HybridRAGStore.search()`, `fused` currently slices `[:top_k]` before reranking. At scale, widen Stage 1 to `candidate_k = max(top_k * 5, 30)`, rerank all `candidate_k`, and slice `[:top_k]` *after* sorting by `rerank_score`.
+**Production upgrade note:** In `HybridRAGStore.search()`, `fused` currently slices `[:top_k]` before reranking. At scale, widen Stage 1 to `candidate_k = max(top_k * 5, 30)`, rerank all `candidate_k`, and slice `[:top_k]` after sorting by `rerank_score`.
 
 > WARNING: **Cap `candidate_k` (30–50) and enforce a hard reranker timeout (e.g., 150 ms).** Cross-encoder latency grows linearly with candidate count; on timeout, fall back cleanly to Stage 1 RRF order rather than failing the request.
 
 ---
 
-## 9. Citation Grounding & End-to-End Flow
+## Chapter 9: Citation Grounding & End-to-End Flow
 
 `svc-rag-python/app/main.py` exposes `POST /rag/search` (raw scored chunks for agent pipelines) and `POST /rag/answer` (synthesized text with `[n]` citations). At startup, `seed_default_knowledge(store)` indexes four domain runbooks (`fin-settlement-sla`, `hc-fhir-hipaa`, `ops-k8s-runbook`, `ecom-checkout-slo`) so the service is immediately queryable:
 
@@ -612,7 +612,7 @@ When `svc-adk-orchestrator-go` executes `RunTriage()` for *"SEV1 settlement p99 
 }
 ```
 
-When wiring `hits` to `gemini-2.5-pro` or `gemini-2.5-flash`, enforce three grounding controls in code:
+When wiring `hits` to `gemini-3.1-pro-preview` or `gemini-3.5-flash`, enforce three grounding controls in code:
 1. **Closed-World System Prompt:** Instruct the model to answer *only* from `<evidence>` blocks `[1]..[n]`, cite every threshold/command inline, and never pull SLA numbers from memory.
 2. **Abstention Score Floor:** If `hits` is empty or `max(rerank_score) < threshold`, skip the LLM call entirely and return `"No grounded chunks found."`
 3. **Regex Citation Verification:** Validate `re.findall(r"\[(\d+)\]", answer)` so every index satisfies `1 <= n <= len(hits)`. Reject or flag out-of-range fabricated citations.
@@ -621,7 +621,7 @@ When wiring `hits` to `gemini-2.5-pro` or `gemini-2.5-flash`, enforce three grou
 
 ---
 
-## 10. Failure Modes & Troubleshooting Playbook
+## Chapter 10: Failure Modes & Troubleshooting Playbook
 
 Most RAG bugs return `200 OK` with plausible wrong answers. Use this playbook during design reviews and incidents:
 
@@ -665,11 +665,11 @@ curl -s http://localhost:8001/rag/search \
 
 ---
 
-## Chapter 10: Hands-On Labs: Chunking Drift, ACL Leaks, and RRF Tuning
+## Chapter 11: Hands-On Labs: Chunking Drift, ACL Leaks, and RRF Tuning
 
 These three labs run locally against [`svc-rag-python/`](../svc-rag-python/README.md) with `GOOGLE_API_KEY` unset (deterministic offline mode) and map directly to PostgreSQL/`pgvector` production workloads.
 
-### Lab 10.1: Reproducing and Fixing Chunking Drift and Zombie Chunks
+### Lab 11.1: Reproducing and Fixing Chunking Drift and Zombie Chunks
 
 **Objective:** Observe how paragraph splitting fractures fenced SQL blocks and how append-only ingestion leaves conflicting SLA thresholds when a runbook changes.
 
@@ -742,7 +742,7 @@ HAVING COUNT(DISTINCT date_trunc('second', updated_at)) > 1;
 
 ---
 
-### Lab 10.2: Reproducing and Closing ACL Leaks and Recall Collapse
+### Lab 11.2: Reproducing and Closing ACL Leaks and Recall Collapse
 
 **Objective:** Verify that `acl_group` pre-filtering never fails open or leaks restricted records.
 
@@ -808,7 +808,7 @@ COMMIT;
 
 ---
 
-### Lab 10.3: Tuning RRF `k`, Stage-1 Candidate Windows, and Rerank Weights
+### Lab 11.3: Tuning RRF `k`, Stage-1 Candidate Windows, and Rerank Weights
 
 **Objective:** Measure `Recall@4` and `MRR@4` across exact-token and paraphrase queries as you vary RRF `k`, `candidate_k`, and lexical weights.
 
@@ -852,11 +852,11 @@ def eval_recall_mrr(store, top_k: int = 4) -> tuple[float, float]:
 
 ---
 
-## Chapter 11: Production War Stories: Why Vector-Only Failed on Error Codes & How Hybrid Fixed It
+## Chapter 12: Production War Stories: Why Vector-Only Failed on Error Codes & How Hybrid Fixed It
 
 Real RAG failures return `200 OK` with confident prose that cites stale thresholds, misses error codes, or returns empty context during an outage.
 
-### War Story 11.1: The `-32011` JSON-RPC Error Code That Vanished in Semantic Space
+### War Story 12.1: The `-32011` JSON-RPC Error Code That Vanished in Semantic Space
 
 **Incident:** During a payment-gateway rollout, callers hit JSON-RPC `-32011` (`Idempotency key conflict on settled ledger entry`). Asking *"how to handle JSON-RPC -32011 on ledger retry"* against a vector-only index (`text-embedding-004`, top-4) returned generic HTTP `502` and TLS retry sections (`cosine=0.81`) while the terse `-32011` table row sat at rank #19 (`cosine=0.74`).
 
@@ -894,7 +894,7 @@ Recall@4 on exact error-code queries jumped from `0.38` (vector-only) to `0.97` 
 
 ---
 
-### War Story 11.2: The `pgvector` HNSW `ef_search` Wipeout Under Selective Tenant Filters
+### War Story 12.2: The `pgvector` HNSW `ef_search` Wipeout Under Selective Tenant Filters
 
 **Incident:** On a 2.2M-row multi-tenant `pgvector` table, queries for `acl_group = 'acme-fin'` (0.3% of rows) returned **0 chunks** on 40% of SEV1 searches, forcing false abstentions.
 
@@ -925,7 +925,7 @@ COMMIT;
 
 ---
 
-### War Story 11.3: The Silent Zombie Threshold After a Policy Hotfix
+### War Story 12.3: The Silent Zombie Threshold After a Policy Hotfix
 
 **Incident:** FinTech SREs tightened `fin-settlement-sla` from `450ms` to `250ms`. Two weeks later, p99 latency hit `380ms` for 7 minutes, but the triage bot cited `[1] 450ms` and suppressed the SEV1 page.
 
@@ -959,7 +959,7 @@ def upsert_document_transactional(conn, doc_id: str, raw_md: str, chunks: list, 
 
 ---
 
-## Chapter 12: FAQ & Architecture Review Checklist for RAG Pipelines
+## Chapter 13: FAQ & Architecture Review Checklist for RAG Pipelines
 
 ### Part A: Engineering FAQ
 
@@ -975,8 +975,8 @@ Start with **400–650 characters (~100–160 tokens)** split by heading and par
 **4. How do we handle deletes and ACL changes in real time?**
 Execute `DELETE FROM rag_chunks WHERE doc_id = $1` synchronously on document deletion or via a CDC outbox. In PostgreSQL, store mutable permissions in a normalized `doc_acl_bindings(doc_id, acl_group)` table joined at query time so revocations take effect immediately without re-embedding.
 
-**5. How do we combine Gemma, `gemini-2.5-flash`, and `gemini-2.5-pro`?**
-Use `svc-rag-python/app/router.py` (`gemma-3-4b-it` + regex PII checks) to classify intent and scrub SSN/MRN/email locally before cloud calls. Route single-runbook Q&A to `gemini-2.5-flash` and escalate multi-chunk correlation or `SEV1` triage to `gemini-2.5-pro`.
+**5. How do we combine Gemma, `gemini-3.5-flash`, and `gemini-3.1-pro-preview`?**
+Use `svc-rag-python/app/router.py` (`gemma-4` + regex PII checks) to classify intent and scrub SSN/MRN/email locally before cloud calls. Route single-runbook Q&A to `gemini-3.5-flash` and escalate multi-chunk correlation or `SEV1` triage to `gemini-3.1-pro-preview`.
 
 **6. How do we test RAG in CI without API bills or flaky LLM assertions?**
 Split retrieval CI from synthesis evals: run deterministic offline tests (`_deterministic_embed()` + BM25 + RRF) on every PR to gate `Recall@4`, `MRR@4`, ACL isolation, and `doc_id` replacement; run `svc-evals-observability-python` with `text-embedding-004` on release branches to verify `[n]` citation bounds and abstentions.

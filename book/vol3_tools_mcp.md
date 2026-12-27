@@ -134,7 +134,7 @@ If schemas are just text in context, why does the model emit machine-parseable J
 
 ## 3. Complete End-to-End HTTP + JSON-RPC 2.0 Wire Traces
 
-Let us trace a real triage request end-to-end across `svc-adk-orchestrator-go` (`:8000`), Gemini (`gemini-2.5-pro`), and `svc-mcp-go` (`:8002`):
+Let us trace a real triage request end-to-end across `svc-adk-orchestrator-go` (`:8000`), Gemini (`gemini-3.1-pro-preview`), and `svc-mcp-go` (`:8002`):
 
 > *"Payments settlement p99 latency hit 620ms on payments-ledger. Check telemetry, verify policy, and open a SEV1 incident."*
 
@@ -193,6 +193,8 @@ traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
 }
 ```
 
+> NOTE: Returning only `name` and `description` (instead of full `inputSchema` objects) is intentional in this compact demo server; see [Chapter 10, FAQ #1](#1-should-toolslist-return-full-json-schemas-inputschema-or-just-name-and-description) for production guidance.
+
 ### Hop 2: Context Assembly (`resources/read` & `prompts/get`)
 
 Before calling Gemini, the host fetches the read-only escalation matrix (`resources/read`) and expands the operator runbook (`prompts/get`):
@@ -234,7 +236,7 @@ Before calling Gemini, the host fetches the read-only escalation matrix (`resour
 The host serializes the prompt, retrieved policy, and tool declarations into Gemini's `generateContent` endpoint:
 
 ```http
-POST /v1beta/models/gemini-2.5-pro:generateContent HTTP/1.1
+POST /v1beta/models/gemini-3.1-pro-preview:generateContent HTTP/1.1
 Host: generativelanguage.googleapis.com
 Content-Type: application/json
 x-goog-api-key: <REDACTED>
@@ -794,11 +796,11 @@ curl -s -X POST http://localhost:8002/mcp -H "Content-Type: application/json" \
 
 ---
 
-## Chapter 10: Hands-On Labs: Writing a Custom Go MCP Tool, Testing Replay Attacks & Invalid HMAC Tokens
+## Chapter 8: Hands-On Labs: Writing a Custom Go MCP Tool, Testing Replay Attacks & Invalid HMAC Tokens
 
 Theory only sticks when you break the wire protocol yourself. In this chapter, you will extend `svc-mcp-go` with a custom bounded tool, execute adversarial HMAC token tests, and verify idempotency replay behavior against `POST /mcp`.
 
-### Lab 10.1: Writing a Custom Go MCP Tool (`check_slo_budget`)
+### Lab 8.1: Writing a Custom Go MCP Tool (`check_slo_budget`)
 
 Suppose your SRE team wants agents to verify a service's remaining error budget before approving non-emergency changes or triaging latency spikes. Because this operation takes runtime arguments (`service` and `window_hours`) and computes live status, it belongs as an MCP **Tool** rather than a static **Resource**.
 
@@ -910,7 +912,7 @@ curl -s -X POST http://localhost:8002/mcp -H "Content-Type: application/json" \
   }' | jq .
 ```
 
-### Lab 10.2: Testing Invalid, Missing, and Substituted HMAC Tokens
+### Lab 8.2: Testing Invalid, Missing, and Substituted HMAC Tokens
 
 In `svc-mcp-go/internal/mcp/server.go`, `create_incident` enforces two preconditions in Go before mutating `s.incidents`:
 - `idempotency_key` must be non-empty (otherwise `-32010`).
@@ -1010,7 +1012,7 @@ func TestAdversarialCreateIncidentRejections(t *testing.T) {
 
 > CAVEAT: **Always run `go test -race ./...` after modifying `Server` state.** Because Streamable HTTP handles concurrent requests across goroutines while `s.incidents` is a Go `map`, missing a mutex lock triggers a fatal concurrent map write panic under load.
 
-### Lab 10.3: Testing Idempotency Replay Attacks & Payload Conflicts
+### Lab 8.3: Testing Idempotency Replay Attacks & Payload Conflicts
 
 Next, test how `create_incident` behaves under duplicate retries and mutated-payload replays.
 
@@ -1053,7 +1055,7 @@ if existing, ok := s.incidents[idemKey]; ok {
 
 ---
 
-## Chapter 11: Production War Stories: Double-Paging On-Call & Prompt-Only Bypass Incidents
+## Chapter 9: Production War Stories: Double-Paging On-Call & Prompt-Only Bypass Incidents
 
 Most MCP outages do not happen because JSON-RPC failed to parse. They happen at the boundary between probabilistic model behavior and deterministic backend side effects. Below are three recurring production failure modes and the exact architectural fixes that eliminate them.
 
@@ -1112,7 +1114,7 @@ Most MCP outages do not happen because JSON-RPC failed to parse. They happen at 
 
 ---
 
-## Chapter 12: FAQ & Security Threat Model for MCP Servers
+## Chapter 10: FAQ & Security Threat Model for MCP Servers
 
 ### Practical Engineering FAQ
 
