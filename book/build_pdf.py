@@ -272,10 +272,26 @@ html, body { background: var(--bg); color: var(--text); margin: 0; padding: 0; f
   .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; transition: none !important; }
 }
 @media print {
-  html, body { background: #ffffff !important; color: #000000 !important; }
+  :root, html, html.dark {
+    --bg: #ffffff !important;
+    --surface: #f8fafc !important;
+    --border: #d4d4d8 !important;
+    --text: #09090b !important;
+    --muted: #3f3f46 !important;
+  }
+  html, body, html.dark body { background: #ffffff !important; color: #09090b !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .topbar, .sidebar, .copy-btn { display: none !important; }
   .layout, .content { display: block; max-width: none; margin: 0; padding: 0; }
   .reveal, .tagline-reveal span { opacity: 1 !important; transform: none !important; }
+  h1, h2, h3, h4, p, li, th, td, blockquote, .toc-item { color: #09090b !important; }
+  code, .formula-box code, .formula-inline { color: #09090b !important; background: #f4f4f5 !important; border-color: #d4d4d8 !important; }
+  .callout-body, .callout-label { color: #09090b !important; }
+  pre { background: #f8fafc !important; color: #09090b !important; border: 1px solid #cbd5e1 !important; }
+  pre code { background: none !important; color: #09090b !important; }
+  .syn-kw { color: #0033b3 !important; }
+  .syn-str { color: #067d17 !important; }
+  .syn-cmt { color: #6a737d !important; }
+  .syn-num { color: #1750eb !important; }
 }
 .cover { page-break-after: always; break-after: page; background: #faf6ee; min-height: 252mm; padding: 24mm 16mm; border: 1px solid #e7e2d5; border-radius: 6px; display: flex; flex-direction: column; justify-content: space-between; margin-bottom: 12mm; }
 .pill { display: inline-block; font-size: 7.5pt; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #166534; background: #dcfce7; padding: 4px 10px; border-radius: 999px; }
@@ -454,7 +470,7 @@ def main() -> None:
         '<header class="topbar"><div class="brand">GenAI Engineering — 5-Volume Field Guide</div>'
         '<div class="actions">'
         '<button class="btn" onclick="document.documentElement.classList.toggle(\'dark\')">Toggle Theme</button>'
-        '<button class="btn btn-primary" onclick="window.print()">Export A4 PDF</button>'
+        '<button class="btn btn-primary" onclick="exportPdf()">Export A4 PDF</button>'
         '</div></header>'
         '<div class="layout">'
         f'<aside class="sidebar"><div class="slabel">Volumes</div>{sidebar_links}</aside>'
@@ -464,6 +480,12 @@ def main() -> None:
         + "\n".join(vol_sections)
         + '</main></div>'
         "<script>"
+        "var wasDarkBeforePrint=false;"
+        "function forceLightForPrint(){wasDarkBeforePrint=document.documentElement.classList.contains('dark');if(wasDarkBeforePrint){document.documentElement.classList.remove('dark');}}"
+        "function restoreThemeAfterPrint(){if(wasDarkBeforePrint){document.documentElement.classList.add('dark');wasDarkBeforePrint=false;}}"
+        "window.addEventListener('beforeprint',forceLightForPrint);"
+        "window.addEventListener('afterprint',restoreThemeAfterPrint);"
+        "function exportPdf(){forceLightForPrint();setTimeout(function(){window.print();},80);}"
         "function copyCode(btn){var code=btn.nextElementSibling.innerText;navigator.clipboard.writeText(code).then(function(){var t=btn.innerText;btn.innerText='Copied';setTimeout(function(){btn.innerText=t;},1200);});}"
         "var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}});},{threshold:0.12});"
         "document.querySelectorAll('.reveal,.tagline-reveal').forEach(function(el){io.observe(el);});"
